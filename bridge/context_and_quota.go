@@ -234,7 +234,7 @@ func (b *Bridge) runCodexCompact(ctx context.Context, sess *bridgedSession) (acp
 		sess.mu.Unlock()
 		detail := ""
 		if preUsed > 0 && postUsed > 0 && postUsed != preUsed {
-			detail = fmt.Sprintf("%d → %d tokens", preUsed, postUsed)
+			detail = fmt.Sprintf("%d -> %d tokens", preUsed, postUsed)
 		}
 		b.emitACPUpdate(sess.threadID, map[string]any{
 			"sessionUpdate": "context_compaction",
