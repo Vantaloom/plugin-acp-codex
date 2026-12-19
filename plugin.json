@@ -1,0 +1,26 @@
+{
+  "id": "official.acp-codex",
+  "name": "ACP 适配器 · OpenAI Codex",
+  "version": "1.0.0",
+  "publisher": "Vantaloom",
+  "official": true,
+  "defaultEnabled": true,
+  "category": "expert",
+  "summary": "OpenAI Codex CLI 独立 ACP 适配器（支持官方订阅、直连端点与网关模式）",
+  "description": "OpenAI Codex CLI 独立 ACP 适配器（支持官方订阅、直连端点与网关模式）",
+  "hue": 195,
+  "hasSettings": true,
+  "routes": [],
+  "provides": [
+    "acp.adapter.codex"
+  ],
+  "optionalInject": [],
+  "permissions": [
+    "process",
+    "filesystem",
+    "network"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs"
+  }
+}
