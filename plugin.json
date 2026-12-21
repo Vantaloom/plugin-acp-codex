@@ -1,7 +1,7 @@
 {
   "id": "official.acp-codex",
   "name": "ACP 适配器 · OpenAI Codex",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "Vantaloom",
   "official": true,
   "defaultEnabled": true,

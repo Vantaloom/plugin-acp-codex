@@ -210,7 +210,7 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 	if err := hostPeer.Call(ctx, acp.MethodInitialize, acp.InitializeParams{ProtocolVersion: acp.V1ProtocolVersion()}, &initRes); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	if !initRes.AgentCapabilities.SupportsRollback() {
+	if initRes.AgentCapabilities.SessionCapabilities["rollback"] == nil {
 		t.Fatal("expected Codex bridge to advertise rollback capability")
 	}
 	var newRes acp.SessionNewResult
@@ -239,14 +239,14 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 	}
 
 	// Exclusive rollback to latest round r2 -> 0-turn noop (Handled=true, no thread/rollback RPC).
-	var rbNoop acp.SessionRollbackResult
-	if err := hostPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: false}, &rbNoop); err != nil || !rbNoop.Handled || len(rbCalls) != 0 {
+	var rbNoop sessionRollbackResult
+	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: false}, &rbNoop); err != nil || !rbNoop.Handled || len(rbCalls) != 0 {
 		t.Fatalf("expected 0-turn noop Handled=true with 0 RPCs, got res=%+v err=%v calls=%v", rbNoop, err, rbCalls)
 	}
 
 	// Inclusive rollback to r2 -> thread/rollback(numTurns=1).
-	var rbRes acp.SessionRollbackResult
-	if err := hostPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: true}, &rbRes); err != nil || !rbRes.Handled || len(rbCalls) != 1 || rbCalls[0] != 1 {
+	var rbRes sessionRollbackResult
+	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: true}, &rbRes); err != nil || !rbRes.Handled || len(rbCalls) != 1 || rbCalls[0] != 1 {
 		t.Fatalf("expected thread/rollback(1), got res=%+v err=%v calls=%v", rbRes, err, rbCalls)
 	}
 
@@ -267,8 +267,8 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	var rbPC acp.SessionRollbackResult
-	if err := hostPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{SessionID: sid, RoundID: "r1", Inclusive: true}, &rbPC); err != nil || rbPC.Handled {
+	var rbPC sessionRollbackResult
+	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r1", Inclusive: true}, &rbPC); err != nil || rbPC.Handled {
 		t.Fatalf("expected Handled=false after thread/compacted, got res=%+v err=%v", rbPC, err)
 	}
 }
