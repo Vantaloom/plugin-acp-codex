@@ -100,6 +100,8 @@ type bridgedSession struct {
 	// reviewCallID: the row of a /review in progress (native_items.go); stdinSeq numbers write_stdin rows; guarded by mu.
 	reviewCallID string
 	stdinSeq     int
+	// roundIDs: completed Vantaloom round IDs on this live thread, used to compute exact numTurns for thread/rollback.
+	roundIDs []string
 }
 
 // Bridge translates standard ACP JSON-RPC on `(acpIn, acpOut)` to `codex app-server --stdio`.

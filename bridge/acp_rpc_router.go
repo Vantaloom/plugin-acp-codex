@@ -145,6 +145,7 @@ func (b *Bridge) registerACPHandlers() {
 				"additionalDirectories": map[string]any{},
 				"resume":                map[string]any{},
 				"close":                 map[string]any{},
+				"rollback":              map[string]any{},
 			},
 		}
 		if !b.opts.OfficialTrack {
@@ -182,6 +183,7 @@ func (b *Bridge) registerACPHandlers() {
 
 	b.registerInspect()
 	b.registerTaskHandlers()
+	b.acpPeer.Handle(methodSessionRollback, b.handleSessionRollback)
 
 	b.acpPeer.Handle(acp.MethodVantaloomDangerReflection, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acp.DangerReflectionParams

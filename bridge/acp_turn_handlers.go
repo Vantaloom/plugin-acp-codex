@@ -386,6 +386,13 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		}
 		sess.mu.Unlock()
 
+		roundID := ""
+		if p.Meta != nil {
+			if rid, ok := p.Meta["roundId"].(string); ok {
+				roundID = strings.TrimSpace(rid)
+			}
+		}
+
 		select {
 		case res := <-tw.doneCh:
 			switch res.status {
@@ -398,6 +405,7 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 				}
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: msg}
 			default:
+				sess.recordCompletedRound(roundID)
 				return acp.SessionPromptResult{StopReason: "end_turn"}, nil
 			}
 		case <-ctx.Done():
