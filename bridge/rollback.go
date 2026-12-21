@@ -85,8 +85,11 @@ func (b *Bridge) handleSessionRollback(ctx context.Context, raw json.RawMessage)
 	threadID := sess.threadID
 	sess.mu.Unlock()
 
-	if numTurns <= 0 || newLen < 0 {
+	if newLen < 0 {
 		return sessionRollbackResult{Handled: false}, nil
+	}
+	if numTurns == 0 {
+		return sessionRollbackResult{Handled: true}, nil
 	}
 
 	// Official `codex app-server` v2 RPC: `thread/rollback` drops the last `numTurns` turns in-memory
