@@ -39,6 +39,12 @@ func (s *bridgedSession) recordCompletedRound(roundID string) {
 	s.roundIDs = append(s.roundIDs, roundID)
 }
 
+func (s *bridgedSession) invalidateRollbackAnchors() {
+	s.mu.Lock()
+	s.roundIDs = nil
+	s.mu.Unlock()
+}
+
 func (b *Bridge) handleSessionRollback(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p sessionRollbackParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -58,6 +64,8 @@ func (b *Bridge) handleSessionRollback(ctx context.Context, raw json.RawMessage)
 		sess.mu.Unlock()
 		return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "cannot rollback while turn is active"}
 	}
+	// Require an exact 1:1 roundID match in the live uncompacted thread turn list;
+	// never guess `numTurns` from `p.DroppedTurns` when anchors don't match (prevents silent over/under-deletion).
 	numTurns := 0
 	newLen := -1
 	rid := strings.TrimSpace(p.RoundID)
@@ -74,16 +82,10 @@ func (b *Bridge) handleSessionRollback(ctx context.Context, raw json.RawMessage)
 			}
 		}
 	}
-	if numTurns <= 0 && p.DroppedTurns > 0 {
-		numTurns = p.DroppedTurns
-		if len(sess.roundIDs) >= numTurns {
-			newLen = len(sess.roundIDs) - numTurns
-		}
-	}
 	threadID := sess.threadID
 	sess.mu.Unlock()
 
-	if numTurns <= 0 {
+	if numTurns <= 0 || newLen < 0 {
 		return sessionRollbackResult{Handled: false}, nil
 	}
 

@@ -90,4 +90,36 @@ func TestCodexNativeThreadRollback(t *testing.T) {
 	if res2, _ := out2.(sessionRollbackResult); res2.Handled {
 		t.Fatalf("expected Handled=false when thread/rollback fails, got %+v", res2)
 	}
+
+	// Unknown roundId must fail closed (Handled=false) even when DroppedTurns > 0 (never blind-delete!).
+	failNext = false
+	gotThreadID = ""
+	raw3, _ := json.Marshal(sessionRollbackParams{
+		SessionID:    "thr-native-1",
+		RoundID:      "r_not_in_thread",
+		Inclusive:    true,
+		DroppedTurns: 2,
+	})
+	out3, err := b.handleSessionRollback(ctx, raw3)
+	if err != nil {
+		t.Fatalf("unexpected error on unknown roundId: %v", err)
+	}
+	if res3, _ := out3.(sessionRollbackResult); res3.Handled || gotThreadID != "" {
+		t.Fatalf("must NOT blind-call thread/rollback for unknown roundId: res=%+v gotThread=%q", res3, gotThreadID)
+	}
+
+	// After thread/compacted invalidates anchors, pre-compaction rollback must fail closed to cold restart.
+	sess.invalidateRollbackAnchors()
+	raw4, _ := json.Marshal(sessionRollbackParams{
+		SessionID: "thr-native-1",
+		RoundID:   "r1",
+		Inclusive: true,
+	})
+	out4, err := b.handleSessionRollback(ctx, raw4)
+	if err != nil {
+		t.Fatalf("unexpected error after compaction invalidation: %v", err)
+	}
+	if res4, _ := out4.(sessionRollbackResult); res4.Handled {
+		t.Fatalf("expected Handled=false after compaction invalidated anchors, got %+v", res4)
+	}
 }

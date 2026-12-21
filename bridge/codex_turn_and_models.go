@@ -134,6 +134,9 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		if json.Unmarshal(raw, &p) != nil || p.ThreadID == "" {
 			return
 		}
+		if sess := b.lookupSession(p.ThreadID); sess != nil {
+			sess.invalidateRollbackAnchors()
+		}
 		b.emitACPUpdate(p.ThreadID, map[string]any{
 			"sessionUpdate": "context_compaction",
 			"title":         "上下文已压缩",
