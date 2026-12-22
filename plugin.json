@@ -1,13 +1,19 @@
 {
   "id": "official.acp-codex",
-  "name": "ACP 适配器 · OpenAI Codex",
-  "version": "1.0.1",
+  "name": "OpenAI Codex",
+  "version": "1.0.2",
+  "api": "1.0",
   "publisher": "Vantaloom",
   "official": true,
-  "defaultEnabled": true,
   "category": "expert",
-  "summary": "OpenAI Codex CLI 独立 ACP 适配器（支持官方订阅、直连端点与网关模式）",
-  "description": "OpenAI Codex CLI 独立 ACP 适配器（支持官方订阅、直连端点与网关模式）",
+  "summary": "在工作台里使用 OpenAI Codex",
+  "description": "把本机的 Codex 接进工作台。可以用官方订阅、直连端点或模型网关。已有的 Codex 会话可以导入后接着聊。",
+  "permissions": [
+    "process",
+    "filesystem",
+    "network"
+  ],
+  "defaultEnabled": true,
   "hue": 195,
   "hasSettings": true,
   "routes": [],
@@ -15,11 +21,6 @@
     "acp.adapter.codex"
   ],
   "optionalInject": [],
-  "permissions": [
-    "process",
-    "filesystem",
-    "network"
-  ],
   "frontend": {
     "entry": "web/index.mjs"
   }
