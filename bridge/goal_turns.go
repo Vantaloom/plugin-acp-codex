@@ -116,6 +116,7 @@ func (b *Bridge) beginAgentTurn(sess *bridgedSession, turnID string) bool {
 		doneCh:     make(chan turnResult, 1),
 	}
 	sess.activeTurn = tw
+	sess.turns = append(sess.turns, threadTurn{turnID: turnID, external: true})
 	trigger, title := acp.AgentTurnTriggerAgent, ""
 	if g := sess.goal; g != nil && g.Status == acp.GoalStatusActive {
 		trigger, title = acp.AgentTurnTriggerGoal, g.Objective

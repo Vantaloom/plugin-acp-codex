@@ -10,126 +10,58 @@ import (
 	"vantaloom.dev/sdk/go/acp"
 )
 
-func TestCodexNativeThreadRollback(t *testing.T) {
-	c2sR, c2sW := io.Pipe()
-	s2cR, s2cW := io.Pipe()
-	defer c2sR.Close()
-	defer c2sW.Close()
-	defer s2cR.Close()
-	defer s2cW.Close()
-
-	clientPeer := acp.NewPeer(s2cR, c2sW)
-	serverPeer := acp.NewPeer(c2sR, s2cW)
-
-	var gotThreadID string
-	var gotNumTurns int
-	failNext := false
-	serverPeer.Handle("thread/rollback", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if failNext {
-			return nil, &acp.RPCError{Code: acp.CodeMethodNotFound, Message: "thread/rollback unsupported"}
+func turnsOf(ids ...string) []threadTurn { // "round:turn", "round:" (never started), ":turn" (Codex's own)
+	var out []threadTurn
+	for _, id := range ids {
+		for i := range id {
+			if id[i] == ':' {
+				out = append(out, threadTurn{roundID: id[:i], turnID: id[i+1:], external: i == 0})
+				break
+			}
 		}
-		var req struct {
-			ThreadID string `json:"threadId"`
-			NumTurns int    `json:"numTurns"`
+	}
+	return out
+}
+
+// Which turn a rollback cuts at. Failed and stopped rounds are turns like any other.
+func TestRollbackCut(t *testing.T) {
+	turns := turnsOf("r1:t1", "r2:t2", "r2:t2b", "r3:", ":g1", ":g2", "r4:t4")
+	for _, c := range []struct {
+		name string
+		p    acp.SessionRollbackParams
+		want int
+	}{
+		{"drop a round and what follows", acp.SessionRollbackParams{RoundID: "r2", Inclusive: true}, 1},
+		{"keep a round with two turns", acp.SessionRollbackParams{RoundID: "r2"}, 3},
+		{"a round Codex never started", acp.SessionRollbackParams{RoundID: "r3", Inclusive: true}, 3},
+		{"keep the last round", acp.SessionRollbackParams{RoundID: "r4"}, 7},
+		{"a turn Codex started itself: the second", acp.SessionRollbackParams{RoundID: "agent-2", Inclusive: true, KeptRoundIDs: []string{"r1", "r2", "r3", "agent-1"}}, 5},
+		{"a turn Codex started itself: the first", acp.SessionRollbackParams{RoundID: "agent-1", Inclusive: true, KeptRoundIDs: []string{"r1", "r2", "r3"}}, 4},
+		{"more unknown rounds stay than Codex started", acp.SessionRollbackParams{RoundID: "agent-3", Inclusive: true, KeptRoundIDs: []string{"r3", "a", "b"}}, -1},
+		{"a replayed round", acp.SessionRollbackParams{RoundID: "old", Inclusive: true, KeptRoundIDs: []string{"older"}}, -1},
+		{"an unknown round behind a known one", acp.SessionRollbackParams{RoundID: "x", Inclusive: true, KeptRoundIDs: []string{"r1"}}, -1},
+	} {
+		s := &bridgedSession{turns: turns}
+		if got := s.cutFor(c.p); got != c.want {
+			t.Errorf("%s: cut at %d, want %d", c.name, got, c.want)
 		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			t.Fatalf("unmarshal thread/rollback: %v", err)
-		}
-		gotThreadID = req.ThreadID
-		gotNumTurns = req.NumTurns
-		return map[string]any{"thread": map[string]any{"id": req.ThreadID}}, nil
-	})
+	}
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = clientPeer.Serve(ctx) }()
-	go func() { _ = serverPeer.Serve(ctx) }()
-
-	sess := &bridgedSession{
-		threadID: "thr-native-1",
-		roundIDs: []string{"r1", "r2", "r3"},
-	}
-	b := &Bridge{
-		codexPeer: clientPeer,
-		sessions:  map[string]*bridgedSession{"thr-native-1": sess},
-	}
-
-	raw, _ := json.Marshal(sessionRollbackParams{
-		SessionID:       "thr-native-1",
-		RoundID:         "r2",
-		Inclusive:       true,
-		RemainingRounds: 1,
-		DroppedTurns:    2,
-	})
-	out, err := b.handleSessionRollback(ctx, raw)
-	if err != nil {
-		t.Fatalf("handleSessionRollback failed: %v", err)
-	}
-	res, ok := out.(sessionRollbackResult)
-	if !ok || !res.Handled {
-		t.Fatalf("expected Handled=true, got %+v", out)
-	}
-	if gotThreadID != "thr-native-1" || gotNumTurns != 2 {
-		t.Fatalf("thread/rollback params = (%q, %d), want (thr-native-1, 2)", gotThreadID, gotNumTurns)
-	}
-	if len(sess.roundIDs) != 1 || sess.roundIDs[0] != "r1" {
-		t.Fatalf("remaining roundIDs = %v, want [r1]", sess.roundIDs)
-	}
-
-	// Unsupported thread/rollback degrades cleanly to Handled=false.
-	failNext = true
-	raw2, _ := json.Marshal(sessionRollbackParams{
-		SessionID:    "thr-native-1",
-		RoundID:      "r1",
-		Inclusive:    true,
-		DroppedTurns: 1,
-	})
-	out2, err := b.handleSessionRollback(ctx, raw2)
-	if err != nil {
-		t.Fatalf("unexpected error on fallback: %v", err)
-	}
-	if res2, _ := out2.(sessionRollbackResult); res2.Handled {
-		t.Fatalf("expected Handled=false when thread/rollback fails, got %+v", res2)
-	}
-
-	// Unknown roundId must fail closed (Handled=false) even when DroppedTurns > 0 (never blind-delete!).
-	failNext = false
-	gotThreadID = ""
-	raw3, _ := json.Marshal(sessionRollbackParams{
-		SessionID:    "thr-native-1",
-		RoundID:      "r_not_in_thread",
-		Inclusive:    true,
-		DroppedTurns: 2,
-	})
-	out3, err := b.handleSessionRollback(ctx, raw3)
-	if err != nil {
-		t.Fatalf("unexpected error on unknown roundId: %v", err)
-	}
-	if res3, _ := out3.(sessionRollbackResult); res3.Handled || gotThreadID != "" {
-		t.Fatalf("must NOT blind-call thread/rollback for unknown roundId: res=%+v gotThread=%q", res3, gotThreadID)
-	}
-
-	// After thread/compacted invalidates anchors, pre-compaction rollback must fail closed to cold restart.
-	sess.invalidateRollbackAnchors()
-	raw4, _ := json.Marshal(sessionRollbackParams{
-		SessionID: "thr-native-1",
-		RoundID:   "r1",
-		Inclusive: true,
-	})
-	out4, err := b.handleSessionRollback(ctx, raw4)
-	if err != nil {
-		t.Fatalf("unexpected error after compaction invalidation: %v", err)
-	}
-	if res4, _ := out4.(sessionRollbackResult); res4.Handled {
-		t.Fatalf("expected Handled=false after compaction invalidated anchors, got %+v", res4)
+func TestCompactTurnBelongsToTheRoundBefore(t *testing.T) {
+	s := &bridgedSession{turns: turnsOf("r1:t1")}
+	s.noteCompactTurn("")
+	s.mu.Lock()
+	s.setRoundTurnLocked("c1")
+	s.mu.Unlock()
+	if got := s.cutFor(acp.SessionRollbackParams{RoundID: "r1"}); got != 2 {
+		t.Fatalf("keeping r1 must keep the compaction the user ran after it, cut at %d", got)
 	}
 }
 
 // TestCodexFullACPTurnRollbackAndCompactionE2E runs a real multi-turn ACP -> Bridge -> fake codex app-server
-// JSON-RPC loop: Turn 1 (r1) -> Turn 2 (r2) -> Failed Turn (r_fail, must NOT record anchor) ->
-// Exclusive rollback to r2 (0-turn noop, Handled=true without calling thread/rollback) ->
-// Inclusive rollback to r2 (calls thread/rollback numTurns=1) -> Turn 2' (r2_prime) ->
-// thread/compacted notification -> rollback to r1 fails closed (Handled=false).
+// JSON-RPC loop: r1 -> r2 -> a failed round -> rolling back to r2 drops the failed turn -> dropping r2 -> a new r2 -> a
+// revert Codex refuses is an error, not "done".
 func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -152,13 +84,14 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 	go func() { _ = b.ServeACP(ctx) }()
 
 	codexServer := acp.NewPeer(codexB2SR, codexS2BW)
-	var rbCalls []int
+	var reverts []string
+	refuse := false
 	turnSeq := 0
 	codexServer.Handle("model/list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"data": []map[string]any{{"id": "gpt-5.2-codex", "isDefault": true}}}, nil
 	})
 	codexServer.Handle("thread/start", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"thread": map[string]any{"id": "thr-e2e-1"}}, nil
+		return map[string]any{"thread": map[string]any{"id": "thr-e2e-1", "path": "before.jsonl"}}, nil
 	})
 	codexServer.Handle("turn/start", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
@@ -192,14 +125,17 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 		}()
 		return map[string]any{"turn": map[string]any{"id": tid}}, nil
 	})
-	codexServer.Handle("thread/rollback", func(_ context.Context, raw json.RawMessage) (any, error) {
+	codexServer.Handle("thread/revert", func(_ context.Context, raw json.RawMessage) (any, error) {
+		if refuse {
+			return nil, &acp.RPCError{Code: acp.CodeInvalidRequest, Message: "turn not found"}
+		}
 		var p struct {
-			ThreadID string `json:"threadId"`
-			NumTurns int    `json:"numTurns"`
+			ThreadID     string `json:"threadId"`
+			BeforeTurnID string `json:"beforeTurnId"`
 		}
 		_ = json.Unmarshal(raw, &p)
-		rbCalls = append(rbCalls, p.NumTurns)
-		return map[string]any{"thread": map[string]any{"id": p.ThreadID}}, nil
+		reverts = append(reverts, p.BeforeTurnID)
+		return map[string]any{"thread": map[string]any{"id": p.ThreadID, "path": "after.jsonl"}}, nil
 	})
 	go func() { _ = codexServer.Serve(ctx) }()
 
@@ -238,37 +174,38 @@ func TestCodexFullACPTurnRollbackAndCompactionE2E(t *testing.T) {
 		t.Fatal("expected FAIL_TURN to return error")
 	}
 
-	// Exclusive rollback to latest round r2 -> 0-turn noop (Handled=true, no thread/rollback RPC).
-	var rbNoop sessionRollbackResult
-	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: false}, &rbNoop); err != nil || !rbNoop.Handled || len(rbCalls) != 0 {
-		t.Fatalf("expected 0-turn noop Handled=true with 0 RPCs, got res=%+v err=%v calls=%v", rbNoop, err, rbCalls)
+	rollback := func(round string, inclusive bool) (bool, error) {
+		var res acp.SessionRollbackResult
+		err := hostPeer.Call(ctx, acp.MethodSessionRollback, acp.SessionRollbackParams{SessionID: sid, RoundID: round, Inclusive: inclusive}, &res)
+		return res.Handled, err
+	}
+	expect := func(step string, handled bool, err error, want ...string) {
+		t.Helper()
+		if err != nil || !handled || len(reverts) != len(want) || (len(want) > 0 && reverts[len(want)-1] != want[len(want)-1]) {
+			t.Fatalf("%s: handled=%v err=%v reverts=%v, want %v", step, handled, err, reverts, want)
+		}
 	}
 
-	// Inclusive rollback to r2 -> thread/rollback(numTurns=1).
-	var rbRes sessionRollbackResult
-	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r2", Inclusive: true}, &rbRes); err != nil || !rbRes.Handled || len(rbCalls) != 1 || rbCalls[0] != 1 {
-		t.Fatalf("expected thread/rollback(1), got res=%+v err=%v calls=%v", rbRes, err, rbCalls)
+	ok, err := rollback("r2", false)
+	expect("keep r2, drop the failed round", ok, err, "turn-3")
+	ok, err = rollback("r2", false)
+	expect("nothing left to drop", ok, err, "turn-3")
+	ok, err = rollback("r2", true)
+	expect("drop r2", ok, err, "turn-3", "turn-2")
+	if sess := b.lookupSession(sid); sess.rolloutPath != "after.jsonl" || sess.lastTurnID != "turn-1" {
+		t.Fatalf("after the revert: rollout %q, last turn %q", sess.rolloutPath, sess.lastTurnID)
 	}
-
-	// Subsequent turn on the same live thread succeeds.
 	if err := runTurn("r2_prime", "retry second"); err != nil {
 		t.Fatalf("r2_prime: %v", err)
 	}
-
-	// thread/compacted notification invalidates anchors -> rollback fails closed (Handled=false).
-	_ = codexServer.Notify("thread/compacted", map[string]any{"threadId": sid})
-	sess := b.lookupSession(sid)
-	for i := 0; i < 50; i++ {
-		sess.mu.Lock()
-		n := len(sess.roundIDs)
-		sess.mu.Unlock()
-		if n == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if ok, err := rollback("replayed", true); err != nil || ok {
+		t.Fatalf("a round this thread does not have: handled=%v err=%v", ok, err)
 	}
-	var rbPC sessionRollbackResult
-	if err := hostPeer.Call(ctx, methodSessionRollback, sessionRollbackParams{SessionID: sid, RoundID: "r1", Inclusive: true}, &rbPC); err != nil || rbPC.Handled {
-		t.Fatalf("expected Handled=false after thread/compacted, got res=%+v err=%v", rbPC, err)
+	refuse = true
+	if ok, err := rollback("r1", true); err == nil || ok {
+		t.Fatal("a refused revert must not count as handled")
 	}
+	refuse = false
+	ok, err = rollback("r1", true)
+	expect("the anchors survive a refused revert", ok, err, "turn-3", "turn-2", "turn-1")
 }

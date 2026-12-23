@@ -183,7 +183,7 @@ func (b *Bridge) registerACPHandlers() {
 
 	b.registerInspect()
 	b.registerTaskHandlers()
-	b.acpPeer.Handle(methodSessionRollback, b.handleSessionRollback)
+	b.acpPeer.Handle(acp.MethodSessionRollback, b.handleSessionRollback)
 
 	b.acpPeer.Handle(acp.MethodVantaloomDangerReflection, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acp.DangerReflectionParams
@@ -295,6 +295,9 @@ func (b *Bridge) registerACPHandlers() {
 		persistent := !officialTrack
 		startParams := map[string]any{
 			"ephemeral": !persistent,
+		}
+		if persistent {
+			startParams["historyMode"] = "paginated" // thread/revert works on these threads only (rollback.go)
 		}
 		if ap, sp := codexTurnApprovalAndSandbox(modeID, officialTrack); ap != "" {
 			startParams["approvalPolicy"] = ap
@@ -419,7 +422,8 @@ func (b *Bridge) registerACPHandlers() {
 
 		var startRes struct {
 			Thread struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				Path string `json:"path"`
 			} `json:"thread"`
 			Model              string    `json:"model"`
 			InstructionSources *[]string `json:"instructionSources"`
@@ -458,6 +462,7 @@ func (b *Bridge) registerACPHandlers() {
 			instructionSources: startRes.InstructionSources,
 			threadModel:        strings.TrimSpace(startRes.Model),
 			persistent:         persistent,
+			rolloutPath:        strings.TrimSpace(startRes.Thread.Path),
 		}
 		b.mu.Lock()
 		b.sessions[threadID] = sess

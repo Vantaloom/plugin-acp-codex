@@ -114,13 +114,7 @@ func (b *Bridge) registerCodexItemNotifications() {
 				"_meta":         map[string]any{"toolName": tName},
 			})
 		case "contextCompaction":
-			b.emitACPUpdate(p.ThreadID, map[string]any{
-				"sessionUpdate": "context_compaction",
-				"toolCallId":    itemID,
-				"title":         "正在压缩上下文…",
-				"status":        "in_progress",
-				"_meta":         map[string]any{"trigger": "codex"},
-			})
+			b.onCompactionStarted(p.ThreadID, itemID)
 		default:
 			b.onNativeItemStarted(p.ThreadID, itemType, itemID, p.Item)
 		}
@@ -300,13 +294,7 @@ func (b *Bridge) registerCodexItemNotifications() {
 			})
 
 		case "contextCompaction":
-			b.emitACPUpdate(p.ThreadID, map[string]any{
-				"sessionUpdate": "context_compaction",
-				"toolCallId":    itemID,
-				"title":         "上下文已压缩",
-				"status":        "completed",
-				"_meta":         map[string]any{"trigger": "codex"},
-			})
+			b.onCompactionCompleted(p.ThreadID, itemID)
 		default:
 			b.onNativeItemCompleted(p.ThreadID, itemType, itemID, p.Item)
 		}

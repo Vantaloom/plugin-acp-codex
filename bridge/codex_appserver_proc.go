@@ -58,6 +58,9 @@ type turnWaiter struct {
 	doneCh       chan turnResult
 	// external: Codex started this turn itself (goal continuation, goal_turns.go); no prompt waits on doneCh.
 	external bool
+	// compact: this turn is a compaction the user asked for; compactSummary is what it left (compaction.go).
+	compact        bool
+	compactSummary string
 }
 
 type turnResult struct {
@@ -100,8 +103,15 @@ type bridgedSession struct {
 	// reviewCallID: the row of a /review in progress (native_items.go); stdinSeq numbers write_stdin rows; guarded by mu.
 	reviewCallID string
 	stdinSeq     int
-	// roundIDs: completed Vantaloom round IDs on this live thread, used to compute exact numTurns for thread/rollback.
-	roundIDs []string
+	// turns: every turn of this thread since it started, in order, with its round (rollback.go), guarded by mu.
+	turns []threadTurn
+	// rolloutPath: the thread's rollout file ("" for an ephemeral thread), guarded by mu.
+	rolloutPath string
+	// openCompaction: the contextCompaction item in progress ("" none), compactionPre the usage before it;
+	// seenCompactions: the context windows whose summary was read (compaction.go). Guarded by mu.
+	openCompaction  string
+	compactionPre   uint64
+	seenCompactions map[string]bool
 }
 
 // Bridge translates standard ACP JSON-RPC on `(acpIn, acpOut)` to `codex app-server --stdio`.

@@ -301,7 +301,7 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		if sess == nil {
 			return nil, &acp.RPCError{Code: acp.CodeResourceNotFound, Message: "unknown sessionId: " + p.SessionID}
 		}
-		return b.runCodexCompact(ctx, sess)
+		return b.runCodexCompact(ctx, sess, "")
 	})
 
 	b.acpPeer.Handle(acp.MethodSessionPrompt, func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -319,16 +319,19 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 			return acp.SessionPromptResult{StopReason: "end_turn"}, nil
 		}
 		if len(p.Prompt) == 1 && strings.TrimSpace(p.Prompt[0].Text) == "/compact" {
-			if _, err := b.runCodexCompact(ctx, sess); err != nil {
+			roundID, _ := p.Meta["roundId"].(string)
+			if _, err := b.runCodexCompact(ctx, sess, roundID); err != nil {
 				return nil, err
 			}
 			return acp.SessionPromptResult{StopReason: "end_turn"}, nil
 		}
 
+		roundID, _ := p.Meta["roundId"].(string)
 		tw := &turnWaiter{
 			cmdOutputs: make(map[string]*strings.Builder),
 			doneCh:     make(chan turnResult, 1),
 		}
+		sess.noteRoundTurn(roundID)
 		sess.mu.Lock()
 		sess.activeTurn = tw
 		modelID := sess.modelID
@@ -381,17 +384,11 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		}
 		sess.mu.Lock()
 		tw.turnID = turnRes.Turn.ID
+		sess.setRoundTurnLocked(turnRes.Turn.ID)
 		if collab != nil {
 			sess.planTurn = plan
 		}
 		sess.mu.Unlock()
-
-		roundID := ""
-		if p.Meta != nil {
-			if rid, ok := p.Meta["roundId"].(string); ok {
-				roundID = strings.TrimSpace(rid)
-			}
-		}
 
 		select {
 		case res := <-tw.doneCh:
@@ -405,17 +402,14 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 				}
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: msg}
 			default:
-				sess.recordCompletedRound(roundID)
 				return acp.SessionPromptResult{StopReason: "end_turn"}, nil
 			}
 		case <-ctx.Done():
-			if tw.turnID != "" {
-				iCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = b.codexPeer.Call(iCtx, "turn/interrupt", map[string]any{
-					"threadId": sess.threadID,
-					"turnId":   tw.turnID,
-				}, nil)
-				cancel()
+			interruptActiveTurn(sess)
+			// Codex still has to end the turn: until then the thread can be neither rolled back nor given a new turn.
+			select {
+			case <-tw.doneCh:
+			case <-time.After(5 * time.Second):
 			}
 			return acp.SessionPromptResult{StopReason: "cancelled"}, nil
 		}

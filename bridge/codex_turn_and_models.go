@@ -127,24 +127,6 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		}
 	})
 
-	b.codexPeer.OnNotify("thread/compacted", func(_ context.Context, raw json.RawMessage) {
-		var p struct {
-			ThreadID string `json:"threadId"`
-		}
-		if json.Unmarshal(raw, &p) != nil || p.ThreadID == "" {
-			return
-		}
-		if sess := b.lookupSession(p.ThreadID); sess != nil {
-			sess.invalidateRollbackAnchors()
-		}
-		b.emitACPUpdate(p.ThreadID, map[string]any{
-			"sessionUpdate": "context_compaction",
-			"title":         "上下文已压缩",
-			"status":        "completed",
-			"_meta":         map[string]any{"trigger": "codex"},
-		})
-	})
-
 	b.codexPeer.OnNotify("account/rateLimits/updated", func(_ context.Context, raw json.RawMessage) {
 		if qRes, err := ParseCodexRateLimitsResponse(raw); err == nil && len(qRes.Windows) > 0 {
 			b.mu.RLock()
@@ -181,6 +163,7 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 			sess.mu.Lock()
 			if tw := sess.activeTurn; tw != nil && tw.turnID == "" {
 				tw.turnID = p.Turn.ID
+				sess.setRoundTurnLocked(p.Turn.ID)
 			}
 			sess.mu.Unlock()
 		}
@@ -234,6 +217,7 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 			}
 		}
 		sess.mu.Unlock()
+		b.failOpenCompaction(sess, p.Turn.Status, errMsg)
 		sameTurn := tw != nil && (p.Turn.ID == "" || tw.turnID == "" || tw.turnID == p.Turn.ID)
 		if sameTurn && b.endAgentTurn(sess, tw, p.Turn.Status, errMsg) {
 			return
