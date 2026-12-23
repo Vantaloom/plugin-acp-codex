@@ -112,6 +112,38 @@ func TestCodexCatalogAsksForRestartOnModelChange(t *testing.T) {
 	}
 }
 
+// The starting model's own window goes to the bridge, and a switch to another model restarts for its window.
+func TestCodexGatewayModelWindow(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex.exe")
+	if err := os.WriteFile(bin, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := adapterkit.NewHandler(codexAdapterSpec())
+	for _, c := range []struct {
+		start   string
+		meta    string
+		restart bool
+	}{
+		{"CH1::small", `"modelContextWindow":64000`, true},
+		{"ch1::unknown", "", true}, // the one switched to has its own
+	} {
+		res, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
+			TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_CUSTOM_GATEWAY, RuntimeDataDir: t.TempDir(), StripNativeTools: true,
+			GatewayBaseUrl: "http://127.0.0.1:41990/v3/llm-proxy", ModelId: c.start,
+			UserOverride:       &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin},
+			ConversationModels: []*acphostv1.SubagentModelInfo{{Id: "ch1::small", ContextWindow: 64000}, {Id: "ch1::unknown"}},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := res.Msg.GetPlan()
+		meta := plan.GetSessionNewMetaJson()
+		if plan.GetRestartOnModelChange() != c.restart || !strings.Contains(meta, c.meta) || (c.meta == "" && strings.Contains(meta, "modelContextWindow")) {
+			t.Errorf("%s: restart=%v meta=%s", c.start, plan.GetRestartOnModelChange(), meta)
+		}
+	}
+}
+
 // H2: Codex on a direct endpoint asks the mount for Vantaloom's file tools too (the bridge hands them over only for a
 // model Codex does not know) and restarts when the model changes; the gateway asks for nothing extra. H11
 // (web_search_mount.go): the web search plugin's reader in every mode; its search where Codex's own cannot run.

@@ -961,3 +961,23 @@ func TestRealCodexReflectsOnWaitingCalls(t *testing.T) {
 		})
 	}
 }
+
+// The gateway model's own context window reaches Codex, which else assumes 272,000 for a model it does not know: a small
+// one makes it compact in time. A larger one than that Codex does not take; it then compacts early.
+func TestRealCodexCompactsForTheModelsWindow(t *testing.T) {
+	for window, used := range map[uint64]float64{30_000: 30_000, 1_000_000: 272_000} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			up := newScriptedUpstream(t, map[string][]upstreamStep{"long": longTask(8)})
+			h := startRealCodex(t, realOptions{bridge: Options{StripNativeTools: true}, upstream: up, onTool: bigFile,
+				sessionMeta: map[string]any{SessionMetaContextWindow: window}})
+			h.mustPrompt("r1", "script:long")
+			if n := len(h.seen("context_compaction")); (n > 0) != (window == 30_000) {
+				t.Errorf("%d compactions", n)
+			}
+			usage := h.seen("usage_update")
+			if got := usage[len(usage)-1]["size"]; got != used*0.95 {
+				t.Errorf("the window told: %v", got)
+			}
+		})
+	}
+}

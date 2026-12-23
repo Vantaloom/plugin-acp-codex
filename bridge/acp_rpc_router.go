@@ -221,6 +221,7 @@ func (b *Bridge) registerACPHandlers() {
 		relayFile := ""
 		stripNative := b.opts.StripNativeTools
 		nativeSearchOff := false
+		var contextWindow uint64
 		officialTrack := b.opts.OfficialTrack
 		directTrack := b.opts.DirectTrack
 		directURL := strings.TrimSpace(b.opts.DirectBaseURL)
@@ -254,6 +255,9 @@ func (b *Bridge) registerACPHandlers() {
 			}
 			if v, ok := p.Meta["nativeWebSearchOff"].(bool); ok && directTrack {
 				nativeSearchOff = v
+			}
+			if v, ok := p.Meta[SessionMetaContextWindow].(float64); ok && v > 0 && !officialTrack && !directTrack {
+				contextWindow = uint64(v)
 			}
 		}
 		if officialTrack {
@@ -326,6 +330,7 @@ func (b *Bridge) registerACPHandlers() {
 			vtlLoopback:        strings.TrimSpace(os.Getenv("VTL_SESSION_URL")) != "",
 			officialMCP:        officialMCP,
 			toolMount:          toolMount,
+			contextWindow:      contextWindow,
 			disabledSkillPaths: disabledSkills,
 			disabledMCPServers: disabledMCPs,
 		})

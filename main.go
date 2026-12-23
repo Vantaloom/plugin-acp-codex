@@ -235,6 +235,10 @@ func codexAdapterSpec() adapterkit.Spec {
 							draft.Env = append(draft.Env, "VTL_CODEX_GATEWAY_URL="+strings.TrimSpace(req.GetGatewayBaseUrl()))
 							draft.SessionNewMeta["gatewayBaseUrl"] = strings.TrimSpace(req.GetGatewayBaseUrl())
 						}
+						if window := startModelWindow(req); window > 0 {
+							draft.SessionNewMeta[bridge.SessionMetaContextWindow] = window
+						}
+						draft.RestartOnModelChange = knowsAnyWindow(req.GetConversationModels())
 						if !req.GetStripNativeTools() {
 							// E6 D: the conversation's sub-agent models are what spawn_agent may name (subagent_models.go).
 							wrote, err := writeCodexSubagentCatalog(ephCodexHome, req)
@@ -242,7 +246,7 @@ func codexAdapterSpec() adapterkit.Spec {
 								return err
 							}
 							// The catalog leaves the starting model out: another main model needs another catalog.
-							draft.RestartOnModelChange = wrote
+							draft.RestartOnModelChange = draft.RestartOnModelChange || wrote
 						}
 					}
 				}

@@ -10,9 +10,13 @@ type threadConfigOptions struct {
 	vtlLoopback        bool           // L99: VTL_SESSION_URL is bound; allow workspace-write sandbox loopback so `vtl` CLI works
 	officialMCP        map[string]any // Vantaloom's MCP server in the official subscription (nil: none)
 	toolMount          map[string]any // Vantaloom's tools as the thread's MCP server, inherited by its sub-agents (nil: none)
+	contextWindow      uint64         // of the gateway model it starts on (0: not known, Codex assumes its own default)
 	disabledSkillPaths []string       // H12: user SKILL.md paths disabled per-thread when synced into Vantaloom
 	disabledMCPServers []string       // H12: user config.toml mcp_servers disabled per-thread when synced into Vantaloom
 }
+
+// SessionMetaContextWindow is the session/new `_meta` key for the context window of the model the thread starts on.
+const SessionMetaContextWindow = "modelContextWindow"
 
 // threadConfigOverrides is the config a thread starts with.
 func threadConfigOverrides(o threadConfigOptions) map[string]any {
@@ -20,6 +24,10 @@ func threadConfigOverrides(o threadConfigOptions) map[string]any {
 	if o.stripNative {
 		cfg["features"] = map[string]any{"shell_tool": false}
 		cfg["agents"] = map[string]any{"enabled": false} // host_subagents.go
+	}
+	if o.contextWindow > 0 {
+		// When Codex compacts by itself follows from it.
+		cfg["model_context_window"] = o.contextWindow
 	}
 	if o.toolMount != nil {
 		// For its own models Codex hides MCP tools behind a tool search; listed here they are offered like any other.
