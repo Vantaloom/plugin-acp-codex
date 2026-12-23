@@ -35,6 +35,7 @@ type upstreamStep struct {
 	Cut      bool // drop the connection in the middle of the stream
 	Overflow bool // the context window is exceeded
 	Wait     time.Duration
+	Started  chan struct{} // closed when the upstream receives this scripted request
 }
 
 type upstreamRequest struct {
@@ -160,6 +161,9 @@ func (u *scriptedUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	n := len(u.Requests)
 	u.mu.Unlock()
 
+	if step.Started != nil {
+		close(step.Started)
+	}
 	time.Sleep(step.Wait)
 	if step.Status != 0 {
 		w.Header().Set("Content-Type", "application/json")
@@ -828,14 +832,21 @@ func TestRealCodexOwnSubagentsHaveTools(t *testing.T) {
 func TestRealCodexStopReachesSubagents(t *testing.T) {
 	for _, g := range ownSubagents {
 		t.Run(g.name, func(t *testing.T) {
+			started := make(chan struct{})
 			up := newScriptedUpstream(t, map[string][]upstreamStep{
 				"main":  {{Calls: []upstreamCall{g.spawn("child")}}, {Calls: []upstreamCall{g.wait}}, {Text: "main done"}},
-				"child": {{Text: "too late", Wait: 20 * time.Second}},
+				"child": {{Text: "too late", Wait: 20 * time.Second, Started: started}},
 			})
 			h := startRealCodex(t, realOptions{bridge: g.bridge, model: g.model, upstream: up})
 			done := make(chan error, 1)
 			go func() { done <- h.prompt("r1", "script:main") }()
-			time.Sleep(3 * time.Second)
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatalf("caller ended before the child started: %v", err)
+			case <-time.After(12 * time.Second):
+				t.Fatal("child request did not reach the upstream")
+			}
 			h.call(acp.MethodSessionCancel, acp.SessionCancelParams{SessionID: h.sid}, nil)
 			select {
 			case err := <-done:
