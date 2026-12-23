@@ -227,6 +227,7 @@ func codexAdapterSpec() adapterkit.Spec {
 						if req.GetStripNativeTools() {
 							draft.Env = append(draft.Env, "VTL_CODEX_STRIP_NATIVE=1")
 							draft.SessionNewMeta["stripNativeTools"] = true
+							draft.DispatchesHostSubagents = true // bridge/host_subagents.go
 							if models := subagentModelsForBridge(req.GetSubagentModels()); len(models) > 0 {
 								draft.SessionNewMeta[bridge.SessionMetaSubagentModels] = models
 							}

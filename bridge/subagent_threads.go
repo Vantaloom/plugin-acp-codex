@@ -28,7 +28,7 @@ import (
 type subagentThread struct {
 	rootThread string                      // the caller's thread = its ACP session id
 	spawnCall  string                      // the spawnAgent item in the caller's flow
-	model      string // the model it was started on ("" not said)
+	model      string                      // the model it was started on ("" not said)
 	title      string                      // its task's first line (names it in the caller's wait / send_input rows)
 	sawDelta   bool                        // the current agentMessage arrived as deltas (its item/completed text is a repeat)
 	turnID     string                      // the turn it is running ("" when idle)

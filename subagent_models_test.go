@@ -104,10 +104,13 @@ func TestCodexCatalogAsksForRestartOnModelChange(t *testing.T) {
 	if launch(nil).GetRestartOnModelChange() || launch([]*acphostv1.SubagentModelInfo{{Id: "ch1::main"}}).GetRestartOnModelChange() {
 		t.Fatal("no catalog, no restart")
 	}
+	if launch(nil).GetDispatchesHostSubagents() {
+		t.Fatal("with its own tools Codex dispatches its own sub-agents")
+	}
 	// Without Codex's own tools its sub-agents are off: the host's spawn_subagent names the models, in any order of models.
 	strip = true
 	plan := launch([]*acphostv1.SubagentModelInfo{{Id: "ch2::small", Label: "Small"}})
-	if plan.GetRestartOnModelChange() || !strings.Contains(plan.GetSessionNewMetaJson(), `"subagentModels":[{"id":"ch2::small","label":"Small"}]`) {
+	if plan.GetRestartOnModelChange() || !plan.GetDispatchesHostSubagents() || !strings.Contains(plan.GetSessionNewMetaJson(), `"subagentModels":[{"id":"ch2::small","label":"Small"}]`) {
 		t.Fatalf("stripped launch: restart=%v meta=%s", plan.GetRestartOnModelChange(), plan.GetSessionNewMetaJson())
 	}
 }
