@@ -64,6 +64,10 @@ func (b *Bridge) onCompactionCompleted(threadID, itemID string) {
 		sess.activeTurn.compactSummary = summary
 	}
 	pre, post := sess.compactionPre, sess.lastContextUsed
+	meta := compactionMeta(compactionTriggerCodex, pre, post, summary)
+	if !manual && summary != "" && sess.recentSummaries.earlier != "" {
+		meta["earlierSummaries"] = sess.recentSummaries.earlier
+	}
 	sess.openCompaction, sess.compactionPre = "", 0
 	sess.mu.Unlock()
 	if manual {
@@ -74,7 +78,7 @@ func (b *Bridge) onCompactionCompleted(threadID, itemID string) {
 		"toolCallId":    itemID,
 		"title":         "上下文已压缩",
 		"status":        "completed",
-		"_meta":         compactionMeta(compactionTriggerCodex, pre, post, summary),
+		"_meta":         meta,
 	})
 }
 
@@ -110,6 +114,38 @@ func compactionMeta(trigger string, pre, post uint64, summary string) map[string
 	return meta
 }
 
+// Codex keeps recent user turns outside its summary. Consecutive automatic
+// summaries can therefore omit facts recorded by a previous window. Keep only
+// short summaries from the same branch for handoff, never the raw user turns.
+const earlierSummaryBudget = 4096
+
+type summaryHistory struct {
+	window  string
+	latest  string
+	earlier string
+}
+
+func (h *summaryHistory) record(c rollout.Compaction) {
+	if c.Summary == "" || c.WindowID == "" || len(c.Summary) > earlierSummaryBudget {
+		*h = summaryHistory{}
+		return
+	}
+	earlier := ""
+	if h.window != "" && c.PreviousWindowID == h.window {
+		earlier = h.earlier
+		if !strings.Contains(c.Summary, h.latest) && !strings.Contains(earlier, h.latest) {
+			if earlier != "" {
+				earlier += "\n"
+			}
+			earlier += h.latest
+		}
+		for len(earlier) > earlierSummaryBudget {
+			_, earlier, _ = strings.Cut(earlier, "\n")
+		}
+	}
+	*h = summaryHistory{window: c.WindowID, latest: c.Summary, earlier: earlier}
+}
+
 // takeCompactionSummary reads the summary of the compaction that just completed. "" without an error: there is none to
 // read (no rollout file, or an encrypted compaction).
 func (s *bridgedSession) takeCompactionSummary() (string, error) {
@@ -130,6 +166,11 @@ func (s *bridgedSession) takeCompactionSummary() (string, error) {
 					s.seenCompactions = map[string]bool{}
 				}
 				s.seenCompactions[c.WindowID] = true
+				if s.activeTurn != nil && s.activeTurn.compact {
+					s.recentSummaries = summaryHistory{}
+				} else {
+					s.recentSummaries.record(c)
+				}
 			}
 			s.mu.Unlock()
 			if fresh {

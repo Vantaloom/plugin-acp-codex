@@ -112,6 +112,7 @@ type bridgedSession struct {
 	openCompaction  string
 	compactionPre   uint64
 	seenCompactions map[string]bool
+	recentSummaries summaryHistory
 }
 
 // Bridge translates standard ACP JSON-RPC on `(acpIn, acpOut)` to `codex app-server --stdio`.

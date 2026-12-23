@@ -165,6 +165,7 @@ func (b *Bridge) handleSessionRollback(ctx context.Context, raw json.RawMessage)
 			sess.lastTurnID = t.turnID
 		}
 	}
-	sess.lastContextUsed = 0 // not known again until the next request
+	sess.recentSummaries = summaryHistory{} // never carry a reverted branch into a new summary
+	sess.lastContextUsed = 0                // not known again until the next request
 	return acp.SessionRollbackResult{Handled: true}, nil
 }

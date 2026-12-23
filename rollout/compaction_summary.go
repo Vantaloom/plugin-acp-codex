@@ -12,8 +12,9 @@ import (
 
 // Compaction is a `compacted` record of a rollout file: what Codex put in place of the history it folded away.
 type Compaction struct {
-	WindowID string // the context window it opened, new for every compaction
-	Summary  string // "" when Codex wrote none it can show (a compaction done by OpenAI's servers is encrypted)
+	PreviousWindowID string // the window summarized by this compaction
+	WindowID         string // the context window it opened, new for every compaction
+	Summary          string // "" when Codex wrote none it can show (a compaction done by OpenAI's servers is encrypted)
 }
 
 // ErrNoCompaction: the rollout has no compacted record.
@@ -74,8 +75,9 @@ func parseCompacted(line []byte) (Compaction, bool, error) {
 	var rec struct {
 		Type    string `json:"type"`
 		Payload struct {
-			Message  string `json:"message"`
-			WindowID string `json:"window_id"`
+			Message          string `json:"message"`
+			WindowID         string `json:"window_id"`
+			PreviousWindowID string `json:"previous_window_id"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(line, &rec); err != nil {
@@ -90,5 +92,5 @@ func parseCompacted(line []byte) (Compaction, bool, error) {
 			summary = strings.TrimSpace(rest)
 		}
 	}
-	return Compaction{WindowID: rec.Payload.WindowID, Summary: summary}, true, nil
+	return Compaction{WindowID: rec.Payload.WindowID, PreviousWindowID: rec.Payload.PreviousWindowID, Summary: summary}, true, nil
 }
