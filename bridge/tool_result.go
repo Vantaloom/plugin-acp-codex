@@ -70,6 +70,15 @@ func (o toolOutcome) dynamicToolContent() []map[string]any {
 	return items
 }
 
+// mcpResult is the result as Codex takes it from an MCP server.
+func (o toolOutcome) mcpResult() map[string]any {
+	content := make([]acp.ContentBlock, 0, 1+len(o.images))
+	if o.text != "" || len(o.images) == 0 {
+		content = append(content, acp.TextBlock(o.text))
+	}
+	return map[string]any{"content": append(content, o.images...), "isError": o.isError}
+}
+
 // rowUpdate is the result as the flow shows it. The images stay out: the host made them and shows them from the file.
 func (o toolOutcome) rowUpdate(callID, toolName string) map[string]any {
 	status := "completed"

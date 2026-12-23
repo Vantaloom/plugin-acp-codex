@@ -368,7 +368,12 @@ func codexItemText(content any) string {
 		var b strings.Builder
 		for _, part := range c {
 			if pm, _ := part.(map[string]any); pm != nil {
-				if t, _ := pm["text"].(string); t != "" {
+				t, _ := pm["text"].(string)
+				if t == "" {
+					// What an agent sends another is "encrypted" by OpenAI's API only; a chat endpoint's model wrote it in the clear.
+					t, _ = pm["encrypted_content"].(string)
+				}
+				if t != "" {
 					if b.Len() > 0 {
 						b.WriteString("\n")
 					}

@@ -76,7 +76,8 @@ type bridgedSession struct {
 	effort   string
 	tools    map[string]bridgedMCPTool // codexToolName -> bridgedMCPTool
 
-	offeredTools    []string // the dynamic tools Codex was given (codex names)
+	toolsMounted    bool     // Codex reaches the tools through the bridge's MCP server (tool_mount.go), not dynamicTools
+	offeredTools    []string // the Vantaloom tools Codex was given (codex names)
 	devInstructions string   // what Vantaloom appended as developer instructions
 	// instructionSources: the AGENTS.md files thread/start reported loading (nil: not reported).
 	instructionSources *[]string
@@ -143,6 +144,16 @@ type Bridge struct {
 	// clientInbox: it answers `_vantaloom/inbox/take` (user interjections, see user_input.go).
 	clientForms atomic.Bool
 	clientInbox atomic.Bool
+	// clientSubagents: it runs sub-agents for this conversation; clientSubagentOf: this conversation is one.
+	clientSubagents  atomic.Bool
+	clientSubagentOf atomic.Bool
+
+	// The MCP server for the thread's tools (tool_mount.go): its mounts by token, the calls in the flow by id.
+	mountMu      sync.Mutex
+	mountServer  *http.Server
+	mountURL     string
+	mounts       map[string]*toolMount
+	mountedCalls map[string]*mountedCall
 
 	mu             sync.RWMutex
 	gatewayBaseURL string
@@ -185,6 +196,7 @@ func (b *Bridge) Close() {
 	if b.directRelay != nil {
 		b.directRelay.Close()
 	}
+	b.closeMount()
 }
 
 func (b *Bridge) ensureDirectRelay(rawURL string) (string, error) {

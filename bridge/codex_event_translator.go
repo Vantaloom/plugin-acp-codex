@@ -51,10 +51,7 @@ func (b *Bridge) registerCodexServerCallbacks() {
 				"success":      false,
 			}, nil
 		}
-		argsStr := strings.TrimSpace(string(p.Arguments))
-		if argsStr == "" || argsStr == "null" {
-			argsStr = "{}"
-		}
+		argsStr := argumentsOrEmpty(p.Arguments)
 		callID := p.CallID
 		if callID == "" {
 			callID = fmt.Sprintf("codex-dyn-%d", b.mcpSeq.Add(1))
@@ -70,19 +67,8 @@ func (b *Bridge) registerCodexServerCallbacks() {
 			sess.mu.Unlock()
 		}
 
-		b.emitACPUpdate(p.ThreadID, map[string]any{
-			"sessionUpdate": "tool_call",
-			"toolCallId":    callID,
-			"title":         bt.Spec.Name,
-			"kind":          bt.ACPKind,
-			"status":        "in_progress",
-			"rawInput":      json.RawMessage(argsStr),
-			"_meta": map[string]any{
-				"toolName": bt.Spec.Name,
-			},
-		})
-
-		out := b.invokeMCPTool(ctx, sess.threadID, callID, bt, argsStr)
+		b.emitACPUpdate(p.ThreadID, toolRow(callID, bt, argsStr))
+		out := b.runTool(ctx, sess.threadID, callID, bt, argsStr)
 		b.emitACPUpdate(p.ThreadID, out.rowUpdate(callID, bt.Spec.Name))
 		return map[string]any{"contentItems": out.dynamicToolContent(), "success": !out.isError}, nil
 	})
@@ -195,6 +181,8 @@ func (b *Bridge) registerCodexServerCallbacks() {
 					snap = buf.String()
 				}
 				sess.mu.Unlock()
+			} else {
+				snap = b.subagentOutput(p.ThreadID, p.ItemID, p.Delta)
 			}
 			if snap != "" {
 				rawOut, _ := json.Marshal(snap)

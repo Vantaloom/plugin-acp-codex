@@ -183,6 +183,7 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		if sess == nil {
 			return
 		}
+		defer b.interruptSubagents(sess.threadID) // after the turn itself, which would go on without their results
 		sess.mu.Lock()
 		tw := sess.activeTurn
 		sess.mu.Unlock()

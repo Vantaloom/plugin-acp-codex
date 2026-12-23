@@ -32,11 +32,14 @@ func (b *Bridge) registerInspect() {
 			res.Prompt = append(res.Prompt, acp.InspectPromptPart{Label: "append", Text: s.devInstructions, Visible: true})
 		}
 		for _, n := range s.offeredTools {
-			name, desc := n, ""
+			name, desc, source := n, "", "mcp"
 			if t, ok := s.tools[n]; ok {
 				name, desc = t.Spec.Name, t.Spec.Description
+				if t.session != nil {
+					source = "native" // not a tool of the mount: the per-conversation switch does not reach it
+				}
 			}
-			res.Tools = append(res.Tools, acp.InspectTool{Name: name, Description: desc, Source: "mcp"})
+			res.Tools = append(res.Tools, acp.InspectTool{Name: name, Description: desc, Source: source})
 		}
 		res.Memory = codexInstructionSources(s.instructionSources)
 		res.Skills = b.codexSessionSkills(ctx, s.cwd)

@@ -227,18 +227,23 @@ func codexAdapterSpec() adapterkit.Spec {
 						if req.GetStripNativeTools() {
 							draft.Env = append(draft.Env, "VTL_CODEX_STRIP_NATIVE=1")
 							draft.SessionNewMeta["stripNativeTools"] = true
+							if models := subagentModelsForBridge(req.GetSubagentModels()); len(models) > 0 {
+								draft.SessionNewMeta[bridge.SessionMetaSubagentModels] = models
+							}
 						}
 						if strings.TrimSpace(req.GetGatewayBaseUrl()) != "" {
 							draft.Env = append(draft.Env, "VTL_CODEX_GATEWAY_URL="+strings.TrimSpace(req.GetGatewayBaseUrl()))
 							draft.SessionNewMeta["gatewayBaseUrl"] = strings.TrimSpace(req.GetGatewayBaseUrl())
 						}
-						// E6 D: the conversation's sub-agent models are what spawn_agent may name (subagent_models.go).
-						wrote, err := writeCodexSubagentCatalog(ephCodexHome, req)
-						if err != nil {
-							return err
+						if !req.GetStripNativeTools() {
+							// E6 D: the conversation's sub-agent models are what spawn_agent may name (subagent_models.go).
+							wrote, err := writeCodexSubagentCatalog(ephCodexHome, req)
+							if err != nil {
+								return err
+							}
+							// The catalog leaves the starting model out: another main model needs another catalog.
+							draft.RestartOnModelChange = wrote
 						}
-						// The catalog leaves the starting model out: another main model needs another catalog.
-						draft.RestartOnModelChange = wrote
 					}
 				}
 				if mid := strings.TrimSpace(req.GetModelId()); mid != "" {

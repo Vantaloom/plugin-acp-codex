@@ -2,16 +2,22 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
+
+	"vantaloom.dev/plugins/acp-codex/bridge"
 	acphostv1 "vantaloom.dev/proto/gen/vantaloom/plugins/acp_host/v1"
 	"vantaloom.dev/sdk/go/acp/adapterkit"
 )
 
-// Sub-agent models for Codex's own multi-agent tools (E6 D, gateway track only — official subscription and direct
-// mode are never touched). Environment adaptation: Codex's spawn_agent takes `model` / `reasoning_effort` and accepts
+// Sub-agent models for Codex's own multi-agent tools (E6 D, gateway track with Codex's own tools only — official
+// subscription and direct mode are never touched). Environment adaptation: Codex's spawn_agent takes `model` / `reasoning_effort` and accepts
 // only models of its model catalog, which it also lists in the tool's description ("Available model overrides"). The
 // config key `model_catalog_json` (read at app-server startup) replaces that catalog, so the conversation's sub-agent
 // models become exactly what spawn_agent offers.
@@ -109,10 +115,37 @@ func writeCodexSubagentCatalog(codexHome string, req *acphostv1.PrepareLaunchReq
 	if err := adapterkit.WritePrivateFile(catalogPath, raw); err != nil {
 		return false, fmt.Errorf("write codex sub-agent model catalog: %w", err)
 	}
-	// TOML literal string: no escapes, so a Windows path stays as it is.
-	toml := fmt.Sprintf("model_catalog_json = '%s'\n", filepath.ToSlash(catalogPath))
-	if err := adapterkit.WritePrivateFile(filepath.Join(codexHome, "config.toml"), []byte(toml)); err != nil {
+	// The home's config.toml already holds what the user set for Codex (shadow_home.go): the key is added to it.
+	configPath := filepath.Join(codexHome, "config.toml")
+	config := map[string]any{}
+	switch doc, err := os.ReadFile(configPath); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return false, fmt.Errorf("read codex config.toml: %w", err)
+	default:
+		if err := toml.Unmarshal(doc, &config); err != nil {
+			return false, fmt.Errorf("codex config.toml does not parse: %w", err)
+		}
+	}
+	config["model_catalog_json"] = filepath.ToSlash(catalogPath)
+	doc, err := toml.Marshal(config)
+	if err != nil {
+		return false, fmt.Errorf("marshal codex config.toml: %w", err)
+	}
+	if err := adapterkit.WritePrivateFile(configPath, doc); err != nil {
 		return false, fmt.Errorf("write codex config.toml: %w", err)
 	}
 	return true, nil
+}
+
+// subagentModelsForBridge are the same models for a launch without Codex's own tools, whose sub-agents the host runs
+// (bridge/host_subagents.go): spawn_subagent names them.
+func subagentModelsForBridge(models []*acphostv1.SubagentModelInfo) []bridge.SubagentModel {
+	var out []bridge.SubagentModel
+	for _, m := range models {
+		if id := strings.TrimSpace(m.GetId()); id != "" {
+			out = append(out, bridge.SubagentModel{ID: id, Label: strings.TrimSpace(m.GetLabel()), Efforts: m.GetEfforts(), DefaultEffort: m.GetDefaultEffort()})
+		}
+	}
+	return out
 }

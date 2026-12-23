@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"vantaloom.dev/sdk/go/acp"
+	"vantaloom.dev/sdk/go/acp/sessiontools"
 	"vantaloom.dev/sdk/go/llmwire"
 )
 
@@ -18,6 +19,7 @@ type bridgedMCPTool struct {
 	CodexKey string
 	Server   acp.McpServerSpec
 	ACPKind  string
+	session  *sessiontools.SessionToolSpec // one of the host's session tools (host_subagents.go), not an MCP tool
 }
 
 func sanitizeCodexToolName(name string) string {

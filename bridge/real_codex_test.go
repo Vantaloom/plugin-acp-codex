@@ -58,7 +58,11 @@ type scriptedUpstream struct {
 	CompactFails bool
 }
 
-var scriptName = regexp.MustCompile(`script:([a-z0-9_]+)`)
+var (
+	scriptName = regexp.MustCompile(`script:([a-z0-9_]+)`)
+	childName  = regexp.MustCompile(`script:(child[a-z0-9_]*)`)
+	agentID    = regexp.MustCompile(`agent_id[\\": ]+([0-9a-f-]{36})`)
+)
 
 const compactPromptMark = "CONTEXT CHECKPOINT COMPACTION"
 
@@ -116,6 +120,17 @@ func (u *scriptedUpstream) serve(w http.ResponseWriter, r *http.Request) {
 		last = messageText(it)
 		if m := scriptName.FindAllStringSubmatch(last, -1); len(m) > 0 {
 			req.Script = m[len(m)-1][1]
+		}
+	}
+	for _, v := range input { // multi-agent v2: the task is addressed to it
+		if it, _ := v.(map[string]any); it["type"] == "agent_message" && it["recipient"] != "/root" {
+			req.Subagent = true
+		}
+	}
+	if req.Subagent { // its task may not be a user message
+		req.Script = "child"
+		if m := childName.FindAllSubmatch(raw, -1); len(m) > 0 {
+			req.Script = string(m[len(m)-1][1])
 		}
 	}
 	u.mu.Lock()
@@ -176,6 +191,9 @@ func (u *scriptedUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, c := range step.Calls {
 		args, _ := json.Marshal(c.Args)
+		if m := agentID.FindAllSubmatch(raw, -1); len(m) > 0 {
+			args = []byte(strings.ReplaceAll(string(args), "$AGENT", string(m[len(m)-1][1])))
+		}
 		item := map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d_%d", n, i), "call_id": fmt.Sprintf("call_%d_%d", n, i),
 			"name": c.Name, "arguments": string(args), "status": "completed"}
 		if c.Namespace != "" {
@@ -230,17 +248,20 @@ type realHost struct {
 }
 
 type realOptions struct {
-	bridge     Options
-	config     string // CODEX_HOME/config.toml
-	clientMeta map[string]any
-	extraDirs  []string
-	relayFile  string
-	handle     func(*acp.Peer) // more host methods
-	onTool     func(hostToolCall) []any
-	upstream   *scriptedUpstream
+	model       string // default: one Codex does not know
+	bridge      Options
+	config      string // CODEX_HOME/config.toml
+	clientMeta  map[string]any
+	sessionMeta map[string]any
+	extraDirs   []string
+	relayFile   string
+	handle      func(*acp.Peer) // more host methods
+	onTool      func(hostToolCall) []any
+	upstream    *scriptedUpstream
 }
 
 var vantaloomTestTools = []any{
+	map[string]any{"name": "vantaloom_look", "description": "looks at the page", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"page": map[string]any{"type": "string"}}}},
 	map[string]any{"name": "vantaloom_read_file", "description": "reads a file", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}}},
 	map[string]any{"name": "vantaloom_exec", "description": "runs a command", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}}},
 }
@@ -262,7 +283,11 @@ func startRealCodex(t *testing.T, o realOptions) *realHost {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	o.bridge.CodexExecutablePath = bin
-	o.bridge.GatewayBaseURL = o.upstream.URL
+	if o.bridge.DirectTrack {
+		o.bridge.DirectBaseURL = o.upstream.URL
+	} else {
+		o.bridge.GatewayBaseURL = o.upstream.URL
+	}
 	b := New(inR, outW, o.bridge)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &realHost{t: t, peer: acp.NewPeer(outR, inW), upstream: o.upstream, onTool: o.onTool}
@@ -303,7 +328,13 @@ func startRealCodex(t *testing.T, o realOptions) *realHost {
 		caps.Meta[k] = v
 	}
 	h.call(acp.MethodInitialize, acp.InitializeParams{ProtocolVersion: acp.V1ProtocolVersion(), ClientCapabilities: caps}, nil)
-	meta := map[string]any{"modelId": "ch_1::some-model", "modeId": "bypass"}
+	if o.model == "" {
+		o.model = "ch_1::some-model"
+	}
+	meta := map[string]any{"modelId": o.model, "modeId": "bypass"}
+	for k, v := range o.sessionMeta {
+		meta[k] = v
+	}
 	if o.relayFile != "" {
 		meta["relayItemsFile"] = o.relayFile
 	}
@@ -391,6 +422,41 @@ func (h *realHost) seen(kind string) []map[string]any {
 		}
 	}
 	return out
+}
+
+func (h *realHost) dump() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, u := range h.updates {
+		raw, _ := json.Marshal(u)
+		h.t.Logf("%.420s", raw)
+	}
+}
+
+// offered are the names of the tools a request offers the model, wherever Codex puts them.
+func (r upstreamRequest) offered() string {
+	var names []string
+	var walk func(prefix string, tools any)
+	walk = func(prefix string, tools any) {
+		list, _ := tools.([]any)
+		for _, v := range list {
+			t, _ := v.(map[string]any)
+			name, _ := t["name"].(string)
+			if t["type"] == "namespace" {
+				walk(name+".", t["tools"])
+			} else {
+				names = append(names, prefix+name)
+			}
+		}
+	}
+	walk("", r.Body["tools"])
+	input, _ := r.Body["input"].([]any)
+	for _, v := range input {
+		if it, _ := v.(map[string]any); it["type"] == "additional_tools" {
+			walk("", it["tools"])
+		}
+	}
+	return " " + strings.Join(names, " ") + " "
 }
 
 func updateMeta(u map[string]any) map[string]any {
@@ -612,5 +678,205 @@ func TestRealCodexToolImageReachesTheModel(t *testing.T) {
 	h.mustPrompt("r1", "script:look")
 	if !hasInputImage(up.lastTurn()) {
 		t.Error("the model never got the tool's image")
+	}
+}
+
+// Without its own tools Codex dispatches sub-agents through the host, never its own, which would have no tools.
+func TestRealCodexStrippedDispatchesHostSubagents(t *testing.T) {
+	up := newScriptedUpstream(t, map[string][]upstreamStep{"spawn": {
+		{Calls: []upstreamCall{{Name: "spawn_subagent", Args: map[string]any{"description": "look around", "prompt": "count the files"}}}},
+		{Text: "spawned"},
+	}})
+	var h *realHost
+	var asked acp.SubagentRunParams
+	rowOpen := false
+	h = startRealCodex(t, realOptions{
+		bridge: Options{StripNativeTools: true}, upstream: up,
+		clientMeta:  map[string]any{acp.ClientMetaSubagents: true},
+		sessionMeta: map[string]any{SessionMetaSubagentModels: []SubagentModel{{ID: "ch_1::small", Label: "Small", Efforts: []string{"low", "high"}, DefaultEffort: "low"}}},
+		handle: func(p *acp.Peer) {
+			p.Handle(acp.MethodVantaloomSubagentRun, func(_ context.Context, raw json.RawMessage) (any, error) {
+				_ = json.Unmarshal(raw, &asked)
+				for _, u := range h.seen("tool_call") {
+					rowOpen = rowOpen || u["toolCallId"] == asked.ToolCallID
+				}
+				return acp.SubagentRunResult{Status: "completed", Report: "there are 12 files"}, nil
+			})
+		},
+	})
+	h.mustPrompt("r1", "script:spawn")
+	last := up.lastTurn()
+	offered := last.offered()
+	for _, name := range []string{"spawn_subagent", "send_message", "stop_subagent", "expect_wait", "vantaloom_exec"} {
+		if !strings.Contains(offered, " "+name+" ") {
+			t.Errorf("%s is not offered: %s", name, offered)
+		}
+	}
+	if strings.Contains(offered, "spawn_agent") || strings.Contains(offered, "exec_command") {
+		t.Errorf("Codex's own tools are still there: %s", offered)
+	}
+	body, _ := json.Marshal(last.Body)
+	if !strings.Contains(string(body), "ch_1::small (Small)") {
+		t.Error("the models a sub-agent may run on are not told")
+	}
+	if asked.Prompt != "count the files" || asked.SessionID != h.sid || !rowOpen {
+		t.Errorf("the host was asked %+v, row open: %v", asked, rowOpen)
+	}
+	if !strings.Contains(string(body), "there are 12 files") {
+		t.Error("the sub-agent's report did not reach the model")
+	}
+}
+
+// subagentRow is a sub-agent's mirror as the host sees it: what came tagged with its spawn call.
+func (h *realHost) mirrored(kind string) []map[string]any {
+	var out []map[string]any
+	for _, u := range h.seen(kind) {
+		if updateMeta(u)[acp.MetaParentToolCallID] != nil {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (h *realHost) mirrorEnds() []any {
+	var ends []any
+	for _, u := range h.mirrored("agent_message_chunk") {
+		if how := updateMeta(u)[acp.MetaSubagentEnded]; how != nil {
+			ends = append(ends, how)
+		}
+	}
+	return ends
+}
+
+// ownSubagents: the two generations of Codex's own sub-agents, by model.
+var ownSubagents = []struct {
+	name, model string
+	bridge      Options
+	spawn       func(task string) upstreamCall
+	wait        upstreamCall
+}{
+	{"v1", "ch_1::some-model", Options{},
+		func(task string) upstreamCall {
+			return upstreamCall{Name: "spawn_agent", Namespace: "multi_agent_v1", Args: map[string]any{"message": "script:" + task}}
+		},
+		upstreamCall{Name: "wait_agent", Namespace: "multi_agent_v1", Args: map[string]any{"targets": []string{"$AGENT"}, "timeout_ms": 15000}}},
+	{"v2", "gpt-6.2-sol", Options{DirectTrack: true},
+		func(task string) upstreamCall {
+			return upstreamCall{Name: "spawn_agent", Namespace: "collaboration", Args: map[string]any{"task_name": task, "message": "script:" + task, "fork_turns": "none"}}
+		},
+		upstreamCall{Name: "wait_agent", Namespace: "collaboration", Args: map[string]any{"timeout_ms": 15000}}},
+}
+
+// Codex's own sub-agents get Vantaloom's tools, images included, and all they do shows up in their mirror.
+func TestRealCodexOwnSubagentsHaveTools(t *testing.T) {
+	for _, g := range ownSubagents {
+		t.Run(g.name, func(t *testing.T) {
+			look := upstreamStep{Calls: []upstreamCall{{Name: "vantaloom_look", Namespace: "mcp__vantaloom", Args: map[string]any{"page": "p1"}}}}
+			up := newScriptedUpstream(t, map[string][]upstreamStep{
+				"main":     {{Calls: []upstreamCall{g.spawn("child")}}, {Calls: []upstreamCall{g.wait}}, look, {Text: "main done"}},
+				"child":    {look, {Text: "child done"}},
+				"mainbad":  {{Calls: []upstreamCall{g.spawn("childbad")}}, {Calls: []upstreamCall{g.wait}}, {Text: "main done"}},
+				"childbad": {{Status: 400}},
+			})
+			h := startRealCodex(t, realOptions{bridge: g.bridge, model: g.model, upstream: up, onTool: imageFile})
+			h.mustPrompt("r1", "script:main")
+			if t.Failed() || os.Getenv("VTL_REAL_CODEX_DUMP") != "" {
+				h.dump()
+			}
+			if n := len(h.calls()); n != 2 {
+				t.Fatalf("the host ran %d tool calls, want the sub-agent's and the caller's", n)
+			}
+			if rows := h.mirrored("tool_call"); len(rows) != 1 || rows[0]["title"] != "vantaloom_look" || rows[0]["toolCallId"] != h.calls()[0].ToolCallID {
+				t.Errorf("the sub-agent's call in its mirror: %v", rows)
+			}
+			if rows := h.mirrored("tool_call_update"); len(rows) != 1 || rows[0]["status"] != "completed" || rows[0]["rawOutput"] != "a picture" {
+				t.Errorf("its result in its mirror: %v", rows)
+			}
+			sawImage := false
+			for _, r := range up.all() {
+				sawImage = sawImage || r.Subagent && hasInputImage(r)
+			}
+			if !sawImage || !hasInputImage(up.lastTurn()) {
+				t.Errorf("the image reached the sub-agent: %v, the caller: %v", sawImage, hasInputImage(up.lastTurn()))
+			}
+			if len(h.mirrored("usage_update")) == 0 {
+				t.Error("no usage of the sub-agent")
+			}
+			if ends := h.mirrorEnds(); len(ends) != 1 || ends[0] != "completed" {
+				t.Errorf("mirror ends: %v", ends)
+			}
+
+			h.mustPrompt("r2", "script:mainbad")
+			if ends := h.mirrorEnds(); len(ends) != 2 || ends[1] != "failed" {
+				t.Errorf("mirror ends: %v", ends)
+			}
+			said, _ := json.Marshal(h.mirrored("agent_message_chunk"))
+			if !strings.Contains(string(said), "upstream says 400") {
+				t.Errorf("the failed sub-agent does not say why: %s", said)
+			}
+		})
+	}
+}
+
+// Stopping the caller stops its sub-agents.
+func TestRealCodexStopReachesSubagents(t *testing.T) {
+	for _, g := range ownSubagents {
+		t.Run(g.name, func(t *testing.T) {
+			up := newScriptedUpstream(t, map[string][]upstreamStep{
+				"main":  {{Calls: []upstreamCall{g.spawn("child")}}, {Calls: []upstreamCall{g.wait}}, {Text: "main done"}},
+				"child": {{Text: "too late", Wait: 20 * time.Second}},
+			})
+			h := startRealCodex(t, realOptions{bridge: g.bridge, model: g.model, upstream: up})
+			done := make(chan error, 1)
+			go func() { done <- h.prompt("r1", "script:main") }()
+			time.Sleep(3 * time.Second)
+			h.call(acp.MethodSessionCancel, acp.SessionCancelParams{SessionID: h.sid}, nil)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(8 * time.Second):
+				t.Fatal("the caller did not stop")
+			}
+			for range 30 {
+				if len(h.mirrorEnds()) > 0 {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if ends := h.mirrorEnds(); len(ends) != 1 || ends[0] != "killed" {
+				t.Fatalf("mirror ends: %v", ends)
+			}
+		})
+	}
+}
+
+// A mounted tool still running when the user stops: its row says it was stopped.
+func TestRealCodexStopClosesARunningTool(t *testing.T) {
+	up := newScriptedUpstream(t, map[string][]upstreamStep{"look": {{Calls: []upstreamCall{{Name: "vantaloom_look", Namespace: "mcp__vantaloom", Args: map[string]any{"page": "p1"}}}}}})
+	release := make(chan struct{})
+	defer close(release)
+	h := startRealCodex(t, realOptions{upstream: up, onTool: func(hostToolCall) []any { <-release; return nil }})
+	done := make(chan error, 1)
+	go func() { done <- h.prompt("r1", "script:look") }()
+	for range 100 {
+		if len(h.calls()) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	h.call(acp.MethodSessionCancel, acp.SessionCancelParams{SessionID: h.sid}, nil)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for range 30 {
+		if len(h.seen("tool_call_update")) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if rows := h.seen("tool_call_update"); len(rows) != 1 || rows[0]["status"] != "failed" || rows[0]["rawOutput"] != "这次调用被停止了" {
+		t.Fatalf("the row of the stopped call: %v", rows)
 	}
 }

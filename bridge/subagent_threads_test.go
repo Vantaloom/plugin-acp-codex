@@ -75,7 +75,32 @@ func TestSubagentThreadsRouteToTheCallersSession(t *testing.T) {
 		t.Fatal("…and then cleared")
 	}
 
-	if !b.endSubagentTurn("child", "interrupted") {
+	// Multi-agent v2 names its sub-agents in another item; started and completed of it are one row.
+	activity := map[string]any{"kind": "started", "agentThreadId": "second", "agentPath": "/root/review_auth", "model": "m"}
+	b.onSubagentActivity("root", "call_v2", activity)
+	b.onSubagentActivity("root", "call_v2", activity)
+	if g := next(); g.update["title"] != "review_auth" || g.update["toolCallId"] != "call_v2" {
+		t.Fatalf("spawn row: %+v", g)
+	}
+	b.beginSubagentTurn("second", "turn1")
+	if b.subagentOutput("second", "cmd", "one ") != "one " || b.subagentOutput("second", "cmd", "two") != "one two" {
+		t.Fatal("a sub-agent's command output adds up")
+	}
+	if b.noteSubagentError("second", "HTTP 503", true) != 1 || b.noteSubagentError("second", "HTTP 503: overloaded", false) != 0 {
+		t.Fatal("only what Codex tries again is a retry")
+	}
+	b.endSubagentTurn("second", "failed", "HTTP 503")
+	said := next()
+	content, _ := said.update["content"].(map[string]any)
+	if text, _ := content["text"].(string); text != "\n\n出错了：HTTP 503: overloaded" {
+		t.Fatalf("what went wrong: %+v", said)
+	}
+	end := next()
+	if meta, _ := end.update["_meta"].(map[string]any); meta[acp.MetaSubagentEnded] != "failed" || meta[acp.MetaParentToolCallID] != "call_v2" {
+		t.Fatalf("failed end: %+v", end)
+	}
+
+	if !b.endSubagentTurn("child", "interrupted", "") {
 		t.Fatal("child turn end")
 	}
 	g := next()
@@ -83,7 +108,7 @@ func TestSubagentThreadsRouteToTheCallersSession(t *testing.T) {
 	if g.session != "root" || meta[acp.MetaSubagentEnded] != "killed" || meta[acp.MetaParentToolCallID] != "call_spawn" {
 		t.Fatalf("end update: %+v", g)
 	}
-	if b.endSubagentTurn("stranger", "completed") {
+	if b.endSubagentTurn("stranger", "completed", "") {
 		t.Fatal("an unknown thread is no sub-agent")
 	}
 }

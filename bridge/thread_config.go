@@ -9,6 +9,7 @@ type threadConfigOptions struct {
 	official           bool           // official subscription: left as the user's Codex has it, but for Vantaloom's MCP
 	vtlLoopback        bool           // L99: VTL_SESSION_URL is bound; allow workspace-write sandbox loopback so `vtl` CLI works
 	officialMCP        map[string]any // Vantaloom's MCP server in the official subscription (nil: none)
+	toolMount          map[string]any // Vantaloom's tools as the thread's MCP server, inherited by its sub-agents (nil: none)
 	disabledSkillPaths []string       // H12: user SKILL.md paths disabled per-thread when synced into Vantaloom
 	disabledMCPServers []string       // H12: user config.toml mcp_servers disabled per-thread when synced into Vantaloom
 }
@@ -18,6 +19,11 @@ func threadConfigOverrides(o threadConfigOptions) map[string]any {
 	cfg := map[string]any{}
 	if o.stripNative {
 		cfg["features"] = map[string]any{"shell_tool": false}
+		cfg["agents"] = map[string]any{"enabled": false} // host_subagents.go
+	}
+	if o.toolMount != nil {
+		// For its own models Codex hides MCP tools behind a tool search; listed here they are offered like any other.
+		cfg["features"] = map[string]any{"code_mode": map[string]any{"direct_only_tool_namespaces": []string{"mcp__" + mountedServerName}}}
 	}
 	if o.nativeSearchOff {
 		// H11: a direct endpoint that is not OpenAI's API cannot run the hosted web_search; the mount carries the web
@@ -27,7 +33,7 @@ func threadConfigOverrides(o threadConfigOptions) map[string]any {
 	// Official subscription (G6) + H12 per-server native MCP stripping:
 	// Codex merges thread `mcp_servers`, so each synced user server is explicitly set to `enabled = false` while
 	// Vantaloom's own unified server stays enabled.
-	if (o.official && o.officialMCP != nil) || len(o.disabledMCPServers) > 0 {
+	if (o.official && o.officialMCP != nil) || o.toolMount != nil || len(o.disabledMCPServers) > 0 {
 		mcps := map[string]any{}
 		for _, n := range o.disabledMCPServers {
 			n = strings.TrimSpace(n)
@@ -37,6 +43,9 @@ func threadConfigOverrides(o threadConfigOptions) map[string]any {
 		}
 		if o.official && o.officialMCP != nil {
 			mcps["vantaloom"] = o.officialMCP
+		}
+		if o.toolMount != nil {
+			mcps[mountedServerName] = o.toolMount
 		}
 		if len(mcps) > 0 {
 			cfg["mcp_servers"] = mcps

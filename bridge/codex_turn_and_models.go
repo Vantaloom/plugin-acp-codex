@@ -18,39 +18,22 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 
 	b.codexPeer.OnNotify("error", func(_ context.Context, raw json.RawMessage) {
 		var p struct {
-			ThreadID  string `json:"threadId"`
-			TurnID    string `json:"turnId"`
-			WillRetry bool   `json:"willRetry"`
-			Error     struct {
-				Message           string          `json:"message"`
-				AdditionalDetails string          `json:"additionalDetails"`
-				CodexErrorInfo    json.RawMessage `json:"codexErrorInfo"`
-			} `json:"error"`
+			ThreadID  string     `json:"threadId"`
+			TurnID    string     `json:"turnId"`
+			WillRetry bool       `json:"willRetry"`
+			Error     codexError `json:"error"`
 		}
 		if json.Unmarshal(raw, &p) != nil || p.ThreadID == "" {
 			return
 		}
+		fullMsg, httpStatus := p.Error.text()
 		sess := b.lookupSession(p.ThreadID)
 		if sess == nil {
+			if n := b.noteSubagentError(p.ThreadID, fullMsg, p.WillRetry); n > 0 {
+				b.emitAPIRetry(p.ThreadID, n, httpStatus, fullMsg)
+			}
 			return
 		}
-		httpStatus := extractCodexErrorHTTPStatus(p.Error.CodexErrorInfo)
-		fullMsg := strings.TrimSpace(p.Error.Message)
-		if extra := strings.TrimSpace(p.Error.AdditionalDetails); extra != "" && !strings.Contains(fullMsg, extra) {
-			if fullMsg == "" {
-				fullMsg = extra
-			} else {
-				fullMsg = fullMsg + ": " + extra
-			}
-		}
-		if httpStatus >= 400 && httpStatus != 424 && !strings.Contains(fullMsg, strconv.Itoa(httpStatus)) {
-			if fullMsg == "" {
-				fullMsg = fmt.Sprintf("HTTP %d", httpStatus)
-			} else {
-				fullMsg = fmt.Sprintf("HTTP %d: %s", httpStatus, fullMsg)
-			}
-		}
-
 		sess.mu.Lock()
 		tw := sess.activeTurn
 		attempt := 0
@@ -66,15 +49,7 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		sess.mu.Unlock()
 
 		if p.WillRetry && attempt > 0 {
-			b.emitACPUpdate(p.ThreadID, map[string]any{
-				"sessionUpdate": "api_retry",
-				"content":       acp.TextBlock(adapterkit.FirstNonEmpty(fullMsg, "Retrying upstream request")),
-				"_meta": map[string]any{
-					"attempt":    attempt,
-					"maxRetries": 2,
-					"httpStatus": httpStatus,
-				},
-			})
+			b.emitAPIRetry(p.ThreadID, attempt, httpStatus, fullMsg)
 		}
 	})
 
@@ -166,6 +141,8 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 				sess.setRoundTurnLocked(p.Turn.ID)
 			}
 			sess.mu.Unlock()
+		} else {
+			b.beginSubagentTurn(p.ThreadID, p.Turn.ID)
 		}
 	})
 
@@ -173,40 +150,22 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		var p struct {
 			ThreadID string `json:"threadId"`
 			Turn     struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-				Error  *struct {
-					Message           string          `json:"message"`
-					AdditionalDetails string          `json:"additionalDetails"`
-					CodexErrorInfo    json.RawMessage `json:"codexErrorInfo"`
-				} `json:"error"`
+				ID     string      `json:"id"`
+				Status string      `json:"status"`
+				Error  *codexError `json:"error"`
 			} `json:"turn"`
 		}
 		if json.Unmarshal(raw, &p) != nil {
 			return
 		}
-		sess := b.lookupSession(p.ThreadID)
-		if sess == nil {
-			b.endSubagentTurn(p.ThreadID, p.Turn.Status)
-			return
-		}
 		errMsg := ""
 		if p.Turn.Error != nil {
-			errMsg = strings.TrimSpace(p.Turn.Error.Message)
-			if extra := strings.TrimSpace(p.Turn.Error.AdditionalDetails); extra != "" && !strings.Contains(errMsg, extra) {
-				if errMsg == "" {
-					errMsg = extra
-				} else {
-					errMsg = errMsg + ": " + extra
-				}
-			}
-			if code := extractCodexErrorHTTPStatus(p.Turn.Error.CodexErrorInfo); code >= 400 && code != 424 && !strings.Contains(errMsg, strconv.Itoa(code)) {
-				if errMsg == "" {
-					errMsg = fmt.Sprintf("HTTP %d", code)
-				} else {
-					errMsg = fmt.Sprintf("HTTP %d: %s", code, errMsg)
-				}
-			}
+			errMsg, _ = p.Turn.Error.text()
+		}
+		sess := b.lookupSession(p.ThreadID)
+		if sess == nil {
+			b.endSubagentTurn(p.ThreadID, p.Turn.Status, errMsg)
+			return
 		}
 		sess.mu.Lock()
 		tw := sess.activeTurn
@@ -240,6 +199,42 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 			default:
 			}
 		}
+	})
+}
+
+// codexError is a turn's error as app-server reports it.
+type codexError struct {
+	Message           string          `json:"message"`
+	AdditionalDetails string          `json:"additionalDetails"`
+	CodexErrorInfo    json.RawMessage `json:"codexErrorInfo"`
+}
+
+// text is the message with its details and HTTP status, each once.
+func (e codexError) text() (string, int) {
+	msg := strings.TrimSpace(e.Message)
+	if extra := strings.TrimSpace(e.AdditionalDetails); extra != "" && !strings.Contains(msg, extra) {
+		if msg == "" {
+			msg = extra
+		} else {
+			msg += ": " + extra
+		}
+	}
+	status := extractCodexErrorHTTPStatus(e.CodexErrorInfo)
+	if status >= 400 && status != 424 && !strings.Contains(msg, strconv.Itoa(status)) {
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", status)
+		} else {
+			msg = fmt.Sprintf("HTTP %d: %s", status, msg)
+		}
+	}
+	return msg, status
+}
+
+func (b *Bridge) emitAPIRetry(threadID string, attempt, httpStatus int, msg string) {
+	b.emitACPUpdate(threadID, map[string]any{
+		"sessionUpdate": "api_retry",
+		"content":       acp.TextBlock(adapterkit.FirstNonEmpty(msg, "Retrying upstream request")),
+		"_meta":         map[string]any{"attempt": attempt, "maxRetries": 2, "httpStatus": httpStatus},
 	})
 }
 

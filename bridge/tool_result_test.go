@@ -63,3 +63,13 @@ func TestDirectRelayToolImages(t *testing.T) {
 		t.Fatalf("messages:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// The task a sub-agent is given (multi-agent v2) reaches a chat-completions model.
+func TestDirectRelaySubagentTask(t *testing.T) {
+	in := codexResponsesReq{Model: "m", Input: json.RawMessage(`[{"type":"agent_message","author":"/root","recipient":"/root/look","content":[
+		{"type":"input_text","text":"Payload:"},{"type":"encrypted_content","encrypted_content":"count the files"}]}]`)}
+	raw, _, _, err := buildChatV1FromCodexResponses(in, false)
+	if err != nil || !strings.Contains(string(raw), "count the files") {
+		t.Fatalf("the task is lost: %s (%v)", raw, err)
+	}
+}

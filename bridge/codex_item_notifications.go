@@ -67,6 +67,10 @@ func (b *Bridge) registerCodexItemNotifications() {
 			tName, _ := p.Item["tool"].(string)
 			server, _ := p.Item["server"].(string)
 			rawIn, _ := json.Marshal(p.Item["arguments"])
+			if bt, ok := b.mountedTool(p.ThreadID, p.Item); ok {
+				b.openMountedRow(p.ThreadID, itemID, bt, argumentsOrEmpty(rawIn))
+				return
+			}
 			b.emitACPUpdate(p.ThreadID, map[string]any{
 				"sessionUpdate": "tool_call",
 				"toolCallId":    itemID,
@@ -113,6 +117,8 @@ func (b *Bridge) registerCodexItemNotifications() {
 				"rawInput":      json.RawMessage(rawIn),
 				"_meta":         map[string]any{"toolName": tName},
 			})
+		case "subAgentActivity":
+			b.onSubagentActivity(p.ThreadID, itemID, p.Item)
 		case "contextCompaction":
 			b.onCompactionStarted(p.ThreadID, itemID)
 		default:
@@ -248,6 +254,10 @@ func (b *Bridge) registerCodexItemNotifications() {
 			b.emitACPUpdate(p.ThreadID, upd)
 
 		case "mcpToolCall", "webSearch":
+			if bt, ok := b.mountedTool(p.ThreadID, p.Item); ok {
+				b.closeMountedRow(p.ThreadID, itemID, bt, p.Item)
+				return
+			}
 			st, _ := p.Item["status"].(string)
 			acpSt := "completed"
 			if st == "failed" {

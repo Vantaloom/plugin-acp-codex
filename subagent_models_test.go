@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/pelletier/go-toml/v2"
 
 	acphostv1 "vantaloom.dev/proto/gen/vantaloom/plugins/acp_host/v1"
 	"vantaloom.dev/sdk/go/acp/adapterkit"
@@ -27,13 +28,22 @@ func TestCodexSubagentCatalog(t *testing.T) {
 			{Id: "ch3::plain", Label: "Plain · 渠道 3"},
 		},
 	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_reasoning_summary = \"detailed\"\n[shell_environment_policy]\ninherit = \"core\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ok, err := writeCodexSubagentCatalog(home, req)
 	if err != nil || !ok {
 		t.Fatalf("write: ok=%v err=%v", ok, err)
 	}
-	toml, _ := os.ReadFile(filepath.Join(home, "config.toml"))
-	if !strings.Contains(string(toml), "model_catalog_json = '"+filepath.ToSlash(filepath.Join(home, "vantaloom-subagent-models.json"))+"'") {
-		t.Fatalf("config.toml: %s", toml)
+	doc, _ := os.ReadFile(filepath.Join(home, "config.toml"))
+	var config map[string]any
+	if err := toml.Unmarshal(doc, &config); err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := config["shell_environment_policy"].(map[string]any)
+	if config["model_catalog_json"] != filepath.ToSlash(filepath.Join(home, "vantaloom-subagent-models.json")) ||
+		config["model_reasoning_summary"] != "detailed" || policy["inherit"] != "core" {
+		t.Fatalf("the catalog is added to what the user set: %s", doc)
 	}
 	raw, _ := os.ReadFile(filepath.Join(home, "vantaloom-subagent-models.json"))
 	var cat struct {
@@ -74,13 +84,14 @@ func TestCodexCatalogAsksForRestartOnModelChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := adapterkit.NewHandler(codexAdapterSpec())
+	strip := false
 	launch := func(models []*acphostv1.SubagentModelInfo) *acphostv1.AcpLaunchPlan {
 		t.Helper()
 		res, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
 			TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_CUSTOM_GATEWAY, RuntimeDataDir: t.TempDir(),
 			GatewayBaseUrl: "http://127.0.0.1:41990/v3/llm-proxy", ModelId: "ch1::main",
 			UserOverride:   &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin},
-			SubagentModels: models,
+			SubagentModels: models, StripNativeTools: strip,
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +103,12 @@ func TestCodexCatalogAsksForRestartOnModelChange(t *testing.T) {
 	}
 	if launch(nil).GetRestartOnModelChange() || launch([]*acphostv1.SubagentModelInfo{{Id: "ch1::main"}}).GetRestartOnModelChange() {
 		t.Fatal("no catalog, no restart")
+	}
+	// Without Codex's own tools its sub-agents are off: the host's spawn_subagent names the models, in any order of models.
+	strip = true
+	plan := launch([]*acphostv1.SubagentModelInfo{{Id: "ch2::small", Label: "Small"}})
+	if plan.GetRestartOnModelChange() || !strings.Contains(plan.GetSessionNewMetaJson(), `"subagentModels":[{"id":"ch2::small","label":"Small"}]`) {
+		t.Fatalf("stripped launch: restart=%v meta=%s", plan.GetRestartOnModelChange(), plan.GetSessionNewMetaJson())
 	}
 }
 

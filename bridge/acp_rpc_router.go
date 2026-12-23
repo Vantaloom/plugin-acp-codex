@@ -127,6 +127,8 @@ func (b *Bridge) registerACPHandlers() {
 		}
 		b.clientForms.Store(acp.ClientSupportsFormElicitation(ip.ClientCapabilities))
 		b.clientInbox.Store(acp.ClientSupportsInbox(ip.ClientCapabilities))
+		b.clientSubagents.Store(acp.ClientSupportsSubagents(ip.ClientCapabilities))
+		b.clientSubagentOf.Store(acp.ClientIsSubagentHost(ip.ClientCapabilities))
 		if err := b.ensureCodexAppServer(ctx); err != nil {
 			return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 		}
@@ -280,12 +282,50 @@ func (b *Bridge) registerACPHandlers() {
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: "read the MCP servers to switch off: " + err.Error()}
 			}
 		}
+		// Which Vantaloom tools Codex gets, and how. Codex without its own tools takes them as dynamicTools, with the
+		// host's sub-agent tools; Codex with its own tools takes them as an MCP server, which its sub-agents inherit.
+		var offered, dynamicTools []map[string]any
+		var toolMount map[string]any
+		switch {
+		case officialTrack:
+			// Its tools come through the user-style MCP server above.
+		case directTrack:
+			// Codex keeps its own tools — and gets the file tools for a model it does not know, which has no apply_patch
+			// (H2, direct_file_tools.go).
+			offered = directTrackTools(dynamicSpecs, !b.codexKnowsModel(ctx, directModelSlug(modelID)))
+		case stripNative:
+			models, err := subagentModelsOf(p.Meta)
+			if err != nil {
+				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: err.Error()}
+			}
+			tools, specs, err := b.hostSubagentTools(models)
+			if err != nil {
+				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
+			}
+			toolMap = mergeTools(toolMap, tools)
+			offered = append(dynamicSpecs, specs...)
+			dynamicTools = offered
+		default:
+			// Codex runs commands itself; a gateway model gets no apply_patch, so the file and search tools stay.
+			for _, ds := range dynamicSpecs {
+				if n, _ := ds["name"].(string); !isBuiltinExecToolName(n) {
+					offered = append(offered, ds)
+				}
+			}
+		}
+		if len(offered) > 0 && dynamicTools == nil {
+			var err error
+			if toolMount, err = b.mountTools(toolMap, offered); err != nil {
+				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: "serve Vantaloom's tools to Codex: " + err.Error()}
+			}
+		}
 		cfgOverrides := threadConfigOverrides(threadConfigOptions{
 			stripNative:        stripNative,
 			nativeSearchOff:    nativeSearchOff,
 			official:           officialTrack,
 			vtlLoopback:        strings.TrimSpace(os.Getenv("VTL_SESSION_URL")) != "",
 			officialMCP:        officialMCP,
+			toolMount:          toolMount,
 			disabledSkillPaths: disabledSkills,
 			disabledMCPServers: disabledMCPs,
 		})
@@ -322,44 +362,13 @@ func (b *Bridge) registerACPHandlers() {
 		if !preserveNativeFingerprint && p.SystemPrompt != nil && strings.TrimSpace(p.SystemPrompt.Content) != "" {
 			startParams["developerInstructions"] = p.SystemPrompt.Content
 		}
-		if len(dynamicSpecs) > 0 {
-			switch {
-			case officialTrack:
-				// Official subscription: Vantaloom's tools come through the user-style MCP server above, not as
-				// client-provided dynamic tools.
-			case directTrack:
-				// Dedicated Direct Endpoint preserves Codex's pure native toolset without injecting Vantaloom's
-				// built-in `vantaloom_*` workspace tools — except the file tools for a model Codex does not know,
-				// which has no apply_patch (H2, direct_file_tools.go).
-				extSpecs := directTrackTools(dynamicSpecs, !b.codexKnowsModel(ctx, directModelSlug(modelID)))
-				if len(extSpecs) > 0 {
-					startParams["dynamicTools"] = extSpecs
-				}
-			case stripNative:
-				startParams["dynamicTools"] = dynamicSpecs
-			default:
-				// On Custom Gateway (`preserveNative=true`), non-OpenAI models do not receive Codex's
-				// GPT-5-only `apply_patch` tool; expose structured Vantaloom file/search tools while
-				// keeping Codex's native `exec_command` / `write_stdin` PTY shell tools!
-				var nonExecSpecs []map[string]any
-				for _, ds := range dynamicSpecs {
-					n, _ := ds["name"].(string)
-					if !isBuiltinExecToolName(n) {
-						nonExecSpecs = append(nonExecSpecs, ds)
-					}
-				}
-				if len(nonExecSpecs) > 0 {
-					startParams["dynamicTools"] = nonExecSpecs
-				}
-			}
+		if len(dynamicTools) > 0 {
+			startParams["dynamicTools"] = dynamicTools
 		}
-		// What Codex was actually offered (for _vantaloom/session/inspect).
-		var offeredTools []string
-		if dt, ok := startParams["dynamicTools"].([]map[string]any); ok {
-			for _, ds := range dt {
-				if n, _ := ds["name"].(string); n != "" {
-					offeredTools = append(offeredTools, n)
-				}
+		var offeredTools []string // for _vantaloom/session/inspect
+		for _, ds := range offered {
+			if n, _ := ds["name"].(string); n != "" {
+				offeredTools = append(offeredTools, n)
 			}
 		}
 		devInstructions, _ := startParams["developerInstructions"].(string)
@@ -456,6 +465,7 @@ func (b *Bridge) registerACPHandlers() {
 			modeID:          modeID,
 			effort:          b.codexEffort(effort),
 			tools:           toolMap,
+			toolsMounted:    toolMount != nil,
 			offeredTools:    offeredTools,
 			devInstructions: devInstructions,
 
