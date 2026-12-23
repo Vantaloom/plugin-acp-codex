@@ -1,7 +1,7 @@
 {
   "id": "official.acp-codex",
   "name": "OpenAI Codex",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "api": "1.0",
   "publisher": "Vantaloom",
   "official": true,
