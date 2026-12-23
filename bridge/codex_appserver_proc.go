@@ -126,6 +126,7 @@ type Bridge struct {
 	codexMP     *proc.ManagedProcess
 	codexPeer   *acp.Peer
 	codexCancel context.CancelFunc
+	codexGone   chan struct{} // closed when the app-server exited
 	stderrBuf   bytes.Buffer
 	stderrMu    sync.Mutex
 
@@ -169,6 +170,7 @@ func New(acpIn io.Reader, acpOut io.Writer, opts Options) *Bridge {
 			MaxFrameBytes: acp.DefaultMaxFrameBytes,
 		}),
 		httpClient:     &http.Client{Timeout: 10 * time.Minute},
+		codexGone:      make(chan struct{}),
 		gatewayBaseURL: strings.TrimSpace(opts.GatewayBaseURL),
 		sessions:       make(map[string]*bridgedSession),
 	}
@@ -182,9 +184,40 @@ func ServeStdio(ctx context.Context, opts Options) error {
 	return b.ServeACP(ctx)
 }
 
-// ServeACP runs the ACP JSON-RPC listener loop on `(acpIn, acpOut)`.
+// ServeACP runs the ACP JSON-RPC listener loop on `(acpIn, acpOut)` until the host hangs up or Codex has exited: with
+// it went the threads, and the host starts another bridge from the conversation for the next turn.
 func (b *Bridge) ServeACP(ctx context.Context) error {
-	return b.acpPeer.Serve(ctx)
+	served := make(chan error, 1)
+	go func() { served <- b.acpPeer.Serve(ctx) }()
+	select {
+	case err := <-served:
+		return err
+	case <-b.codexGone:
+		b.awaitFailedTurns()
+		return errors.New("codex app-server exited")
+	}
+}
+
+// awaitFailedTurns leaves the turns Codex took down with it the time to be answered.
+func (b *Bridge) awaitFailedTurns() {
+	for deadline := time.Now().Add(3 * time.Second); b.hasActiveTurn() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // a prompt's answer is written after its handler returned
+}
+
+func (b *Bridge) hasActiveTurn() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, s := range b.sessions {
+		s.mu.Lock()
+		active := s.activeTurn != nil && !s.activeTurn.external
+		s.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Bridge) Close() {
@@ -325,6 +358,7 @@ func (b *Bridge) ensureCodexAppServer(parentCtx context.Context) error {
 			_ = outW.Close()
 			_ = inR.Close()
 			b.failAllActiveTurns("codex app-server exited unexpectedly")
+			close(b.codexGone)
 		}()
 		go func() {
 			_ = b.codexPeer.Serve(pCtx)

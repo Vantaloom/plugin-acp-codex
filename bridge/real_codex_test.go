@@ -242,6 +242,8 @@ type realHost struct {
 	t        *testing.T
 	peer     *acp.Peer
 	upstream *scriptedUpstream
+	bridge   *Bridge
+	served   chan struct{} // closed when the bridge has ended
 	sid      string
 
 	mu        sync.Mutex
@@ -294,7 +296,7 @@ func startRealCodex(t *testing.T, o realOptions) *realHost {
 	}
 	b := New(inR, outW, o.bridge)
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &realHost{t: t, peer: acp.NewPeer(outR, inW), upstream: o.upstream, onTool: o.onTool}
+	h := &realHost{t: t, peer: acp.NewPeer(outR, inW), upstream: o.upstream, bridge: b, served: make(chan struct{}), onTool: o.onTool}
 	h.peer.OnNotify(acp.MethodSessionUpdate, func(_ context.Context, raw json.RawMessage) {
 		var p struct {
 			Update map[string]any `json:"update"`
@@ -309,7 +311,7 @@ func startRealCodex(t *testing.T, o realOptions) *realHost {
 	if o.handle != nil {
 		o.handle(h.peer)
 	}
-	go func() { _ = b.ServeACP(ctx) }()
+	go func() { defer close(h.served); _ = b.ServeACP(ctx) }()
 	go func() { _ = h.peer.Serve(ctx) }()
 	t.Cleanup(func() {
 		b.Close()
