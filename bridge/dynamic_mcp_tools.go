@@ -139,7 +139,7 @@ func (b *Bridge) discoverDynamicTools(ctx context.Context, servers []acp.McpServ
 	return toolMap, specs, nil
 }
 
-func (b *Bridge) invokeMCPTool(ctx context.Context, sessionID, callID string, bt bridgedMCPTool, argsJSON string) (string, bool, []acp.ToolCallLocation) {
+func (b *Bridge) invokeMCPTool(ctx context.Context, sessionID, callID string, bt bridgedMCPTool, argsJSON string) toolOutcome {
 	params, _ := json.Marshal(map[string]any{
 		"name":      bt.Spec.Name,
 		"arguments": json.RawMessage(argsJSON),
@@ -152,25 +152,9 @@ func (b *Bridge) invokeMCPTool(ctx context.Context, sessionID, callID string, bt
 		raw, err = b.callMCPoverHTTP(ctx, bt.Server, "tools/call", params)
 	}
 	if err != nil {
-		return err.Error(), true, nil
+		return failedTool(err.Error())
 	}
-	var parsed struct {
-		Content []acp.ContentBlock `json:"content"`
-		IsError bool               `json:"isError"`
-		Meta    struct {
-			ToolLocations []acp.ToolCallLocation `json:"tool_locations"`
-		} `json:"_meta"`
-	}
-	if json.Unmarshal(raw, &parsed) != nil {
-		return string(raw), false, nil
-	}
-	var parts []string
-	for _, c := range parsed.Content {
-		if c.Text != "" {
-			parts = append(parts, c.Text)
-		}
-	}
-	return strings.Join(parts, "\n"), parsed.IsError, parsed.Meta.ToolLocations
+	return parseToolResult(raw)
 }
 
 func (b *Bridge) callMCPoverACP(ctx context.Context, sessionID, callID, serverID, method string, params json.RawMessage) (json.RawMessage, error) {

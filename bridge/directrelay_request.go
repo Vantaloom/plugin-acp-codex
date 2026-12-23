@@ -191,6 +191,7 @@ func buildChatV1FromCodexResponses(in codexResponsesReq, stripExtras bool) ([]by
 	} else {
 		var items []map[string]any
 		_ = json.Unmarshal(in.Input, &items)
+		var toolImages []map[string]any
 		for idx, item := range items {
 			iType, _ := item["type"].(string)
 			role, _ := item["role"].(string)
@@ -226,24 +227,18 @@ func buildChatV1FromCodexResponses(in codexResponsesReq, stripExtras bool) ([]by
 
 			case iType == "function_call_output" || iType == "custom_tool_call_output":
 				callID, _ := item["call_id"].(string)
-				outVal := ""
-				switch v := item["output"].(type) {
-				case string:
-					outVal = v
-				default:
-					if raw, err := json.Marshal(v); err == nil {
-						outVal = string(raw)
-					}
-				}
+				text, images := toolOutputParts(item["output"])
 				if strings.TrimSpace(callID) == "" {
-					msgs = append(msgs, map[string]any{"role": "user", "content": outVal})
-					continue
+					msgs = append(msgs, map[string]any{"role": "user", "content": text})
+				} else {
+					msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": callID, "content": text})
 				}
-				msgs = append(msgs, map[string]any{
-					"role":         "tool",
-					"tool_call_id": callID,
-					"content":      outVal,
-				})
+				toolImages = append(toolImages, images...)
+				// The results of one step stay together: their images follow the last of them.
+				if len(toolImages) > 0 && !followedByToolOutput(items, idx) {
+					msgs = append(msgs, map[string]any{"role": "user", "content": toolImages})
+					toolImages = nil
+				}
 
 			case iType == "agent_message":
 				author, _ := item["author"].(string)
@@ -324,6 +319,45 @@ func buildChatV1FromCodexResponses(in codexResponsesReq, stripExtras bool) ([]by
 	}
 	raw, err := json.Marshal(payload)
 	return raw, model, defs, err
+}
+
+// toolOutputParts splits a tool result into its text and its images. Chat Completions takes only text in a tool message,
+// so the images go into a user message right after it.
+func toolOutputParts(output any) (string, []map[string]any) {
+	var parts []any
+	switch v := output.(type) {
+	case string:
+		return v, nil
+	case []any:
+		parts = v
+	default:
+		raw, _ := json.Marshal(v)
+		return string(raw), nil
+	}
+	var texts []string
+	var images []map[string]any
+	for _, part := range parts {
+		pm, _ := part.(map[string]any)
+		if url := extractCodexImagePartURL(pm); url != "" {
+			images = append(images, map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}})
+		} else if t, ok := pm["text"].(string); ok {
+			texts = append(texts, t)
+		} else if raw, err := json.Marshal(part); err == nil {
+			texts = append(texts, string(raw))
+		}
+	}
+	if len(texts) == 0 && len(images) > 0 {
+		texts = []string{"[image in the next message]"}
+	}
+	return strings.Join(texts, "\n"), images
+}
+
+func followedByToolOutput(items []map[string]any, idx int) bool {
+	if idx+1 >= len(items) {
+		return false
+	}
+	t, _ := items[idx+1]["type"].(string)
+	return t == "function_call_output" || t == "custom_tool_call_output"
 }
 
 func codexItemText(content any) string {

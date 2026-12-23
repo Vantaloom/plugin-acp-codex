@@ -82,33 +82,9 @@ func (b *Bridge) registerCodexServerCallbacks() {
 			},
 		})
 
-		outText, isErr, locs := b.invokeMCPTool(ctx, sess.threadID, callID, bt, argsStr)
-		st := "completed"
-		if isErr {
-			st = "failed"
-		}
-		rawOutJSON, _ := json.Marshal(outText)
-		upd := map[string]any{
-			"sessionUpdate": "tool_call_update",
-			"toolCallId":    callID,
-			"status":        st,
-			"rawOutput":     json.RawMessage(rawOutJSON),
-			"content": []acp.ToolCallContent{
-				{Type: "content", Content: &acp.ContentBlock{Type: "text", Text: outText}},
-			},
-			"_meta": map[string]any{
-				"toolName": bt.Spec.Name,
-			},
-		}
-		if len(locs) > 0 {
-			upd["locations"] = locs
-		}
-		b.emitACPUpdate(p.ThreadID, upd)
-
-		return map[string]any{
-			"contentItems": []map[string]any{{"type": "inputText", "text": outText}},
-			"success":      !isErr,
-		}, nil
+		out := b.invokeMCPTool(ctx, sess.threadID, callID, bt, argsStr)
+		b.emitACPUpdate(p.ThreadID, out.rowUpdate(callID, bt.Spec.Name))
+		return map[string]any{"contentItems": out.dynamicToolContent(), "success": !out.isError}, nil
 	})
 
 	// 2. Command & File Change Approvals -> honor session permission mode or forward to ACP `session/request_permission`

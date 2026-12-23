@@ -592,3 +592,25 @@ func TestRealCodexUpstreamTrouble(t *testing.T) {
 		t.Error("the request grew")
 	}
 }
+
+func imageFile(hostToolCall) []any {
+	return []any{
+		map[string]any{"type": "text", "text": "a picture"},
+		map[string]any{"type": "image", "mimeType": "image/png", "data": onePixelPNG},
+	}
+}
+
+func hasInputImage(r upstreamRequest) bool {
+	body, _ := json.Marshal(r.Body["input"])
+	return strings.Contains(string(body), "input_image") && strings.Contains(string(body), onePixelPNG)
+}
+
+// An image a Vantaloom tool returns reaches the model.
+func TestRealCodexToolImageReachesTheModel(t *testing.T) {
+	up := newScriptedUpstream(t, map[string][]upstreamStep{"look": {readFileCall(1), {Text: "seen"}}})
+	h := startRealCodex(t, realOptions{bridge: Options{StripNativeTools: true}, upstream: up, onTool: imageFile})
+	h.mustPrompt("r1", "script:look")
+	if !hasInputImage(up.lastTurn()) {
+		t.Error("the model never got the tool's image")
+	}
+}
