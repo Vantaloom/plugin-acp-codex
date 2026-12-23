@@ -1,6 +1,7 @@
 package rollout
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,14 +32,12 @@ func CanonicalRoundsToResponseItems(rounds []*acphostv1.CanonicalRound) []map[st
 			}
 			switch it.GetKind() {
 			case "user":
+				var content []map[string]any
 				if strings.TrimSpace(it.GetText()) != "" {
-					items = append(items, map[string]any{
-						"type": "message",
-						"role": "user",
-						"content": []map[string]any{
-							{"type": "input_text", "text": it.GetText()},
-						},
-					})
+					content = append(content, map[string]any{"type": "input_text", "text": it.GetText()})
+				}
+				if content = append(content, attachedImages(it.GetArgumentsJson())...); len(content) > 0 {
+					items = append(items, map[string]any{"type": "message", "role": "user", "content": content})
 				}
 
 			case "tool":
@@ -79,6 +78,30 @@ func CanonicalRoundsToResponseItems(rounds []*acphostv1.CanonicalRound) []map[st
 		}
 	}
 	return items
+}
+
+// attachedImages are the images the user sent with a message, as the host names them in its arguments
+// ({"images":[{"mediaType","path"}]}). One that is gone from the disk is said to be, not left out.
+func attachedImages(argumentsJSON string) []map[string]any {
+	var args struct {
+		Images []struct {
+			MediaType string `json:"mediaType"`
+			Path      string `json:"path"`
+		} `json:"images"`
+	}
+	if strings.TrimSpace(argumentsJSON) == "" || json.Unmarshal([]byte(argumentsJSON), &args) != nil {
+		return nil
+	}
+	var out []map[string]any
+	for _, im := range args.Images {
+		data, err := os.ReadFile(im.Path)
+		if err != nil {
+			out = append(out, map[string]any{"type": "input_text", "text": "[" + filepath.Base(im.Path) + ": this image is no longer available]"})
+			continue
+		}
+		out = append(out, map[string]any{"type": "input_image", "image_url": "data:" + im.MediaType + ";base64," + base64.StdEncoding.EncodeToString(data)})
+	}
+	return out
 }
 
 // DefaultRolloutPath computes `<codexHome>/sessions/YYYY/MM/DD/rollout-YYYY-MM-DDThh-mm-ss-<uuid>.jsonl`.
