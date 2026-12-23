@@ -18,6 +18,10 @@ func (b *Bridge) registerCodexItemNotifications() {
 		if json.Unmarshal(raw, &p) != nil || p.Item == nil {
 			return
 		}
+		if f := b.forkFor(p.ThreadID); f != nil {
+			f.onItem(false, p.Item)
+			return
+		}
 		itemType, _ := p.Item["type"].(string)
 		itemID, _ := p.Item["id"].(string)
 		if itemType == "agentMessage" {
@@ -132,6 +136,10 @@ func (b *Bridge) registerCodexItemNotifications() {
 			Item     map[string]any `json:"item"`
 		}
 		if json.Unmarshal(raw, &p) != nil || p.Item == nil {
+			return
+		}
+		if f := b.forkFor(p.ThreadID); f != nil {
+			f.onItem(true, p.Item)
 			return
 		}
 		itemType, _ := p.Item["type"].(string)

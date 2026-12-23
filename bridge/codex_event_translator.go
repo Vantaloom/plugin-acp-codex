@@ -68,6 +68,7 @@ func (b *Bridge) registerCodexServerCallbacks() {
 		}
 
 		b.emitACPUpdate(p.ThreadID, toolRow(callID, bt, argsStr))
+		defer b.waiting(p.ThreadID, callID)()
 		out := b.runTool(ctx, sess.threadID, callID, bt, argsStr)
 		b.emitACPUpdate(p.ThreadID, out.rowUpdate(callID, bt.Spec.Name))
 		return map[string]any{"contentItems": out.dynamicToolContent(), "success": !out.isError}, nil
@@ -240,19 +241,7 @@ func (b *Bridge) askACPPermission(ctx context.Context, sessionID, toolCallID, ki
 	if toolName != "" {
 		meta = map[string]any{"toolName": toolName}
 	}
-	if sess := b.lookupSession(sessionID); sess != nil && toolCallID != "" {
-		sess.mu.Lock()
-		if sess.waitingPermission == nil {
-			sess.waitingPermission = map[string]bool{}
-		}
-		sess.waitingPermission[toolCallID] = true
-		sess.mu.Unlock()
-		defer func() {
-			sess.mu.Lock()
-			delete(sess.waitingPermission, toolCallID)
-			sess.mu.Unlock()
-		}()
-	}
+	defer b.waiting(sessionID, toolCallID)()
 	var res acp.RequestPermissionResult
 	err := b.acpPeer.Call(ctx, acp.MethodSessionRequestPermission, acp.RequestPermissionParams{
 		SessionID: b.acpSessionFor(sessionID),

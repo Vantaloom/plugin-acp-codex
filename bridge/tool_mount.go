@@ -216,7 +216,9 @@ func (b *Bridge) callMountedTool(ctx context.Context, m *toolMount, raw json.Raw
 	}
 	args := argumentsOrEmpty(p.Arguments)
 	b.openMountedRow(p.Meta.ThreadID, p.Meta.CallID, bt, args)
+	done := b.waiting(p.Meta.ThreadID, p.Meta.CallID)
 	out := b.runTool(ctx, sess.threadID, p.Meta.CallID, bt, args)
+	done()
 	if ctx.Err() != nil {
 		out = failedTool("这次调用被停止了")
 	}

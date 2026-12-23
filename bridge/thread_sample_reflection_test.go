@@ -120,7 +120,8 @@ func TestCodexReflectionPreconditionsAndFailures(t *testing.T) {
 	h := newSampleHarness(t, Options{})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	sess := &bridgedSession{threadID: "th-1", persistent: true, activeTurn: &turnWaiter{turnID: "t-1"}, waitingPermission: map[string]bool{"item_1": true}}
+	sess := &bridgedSession{threadID: "th-1", persistent: true, activeTurn: &turnWaiter{turnID: "t-1"}}
+	h.b.waiting("th-1", "item_1")
 	h.b.mu.Lock()
 	h.b.sessions["th-1"] = sess
 	h.b.mu.Unlock()
@@ -181,5 +182,75 @@ func TestCodexThreadPersistenceAndCapsByTrack(t *testing.T) {
 		if s := h.b.lookupSession("th-new"); s == nil || s.persistent == official {
 			t.Fatalf("official=%v session %+v", official, s)
 		}
+	}
+}
+
+// A sub-agent's command waits for approval: the question goes to a fork of its own thread that can do nothing, one
+// response is the answer, and the fork is let go. Its updates stay out of the conversation.
+func TestCodexReflectionOnASubagentsCall(t *testing.T) {
+	h := newSampleHarness(t, Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	h.b.mu.Lock()
+	h.b.sessions["root"] = &bridgedSession{threadID: "root", modelID: "main-model", modeID: "auto", persistent: true, activeTurn: &turnWaiter{turnID: "t-1"},
+		forkConfig: forkConfig(map[string]any{"model_provider": "vantaloom", "mcp_servers": map[string]any{"vantaloom": map[string]any{}}})}
+	h.b.mu.Unlock()
+	h.b.addSubagent("root", "spawn", "child", "task", "small-model")
+
+	var fork map[string]any
+	var after []string
+	h.appServer.Handle("thread/fork", func(_ context.Context, raw json.RawMessage) (any, error) {
+		_ = json.Unmarshal(raw, &fork)
+		return map[string]any{"thread": map[string]any{"id": "fork-1"}}, nil
+	})
+	h.appServer.Handle("turn/start", func(context.Context, json.RawMessage) (any, error) {
+		go func() {
+			item := map[string]any{"type": "agentMessage", "id": "m", "text": "它只是列目录"}
+			usage := map[string]any{"last": map[string]any{"inputTokens": 100, "cachedInputTokens": 90, "outputTokens": 5, "totalTokens": 105}}
+			_ = h.appServer.Notify("item/agentMessage/delta", map[string]any{"threadId": "fork-1", "delta": "它只是列目录"})
+			_ = h.appServer.Notify("item/completed", map[string]any{"threadId": "fork-1", "item": item})
+			_ = h.appServer.Notify("thread/tokenUsage/updated", map[string]any{"threadId": "fork-1", "tokenUsage": usage})
+		}()
+		return map[string]any{"turn": map[string]any{"id": "fork-turn"}}, nil
+	})
+	for _, m := range []string{"turn/interrupt", "thread/unsubscribe"} {
+		h.appServer.Handle(m, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p struct{ ThreadID string }
+			_ = json.Unmarshal(raw, &p)
+			after = append(after, m+" "+p.ThreadID)
+			return map[string]any{}, nil
+		})
+	}
+	leaked := make(chan string, 4)
+	h.host.OnNotify(acp.MethodSessionUpdate, func(_ context.Context, raw json.RawMessage) { leaked <- string(raw) })
+	var res acp.DangerReflectionResult
+	h.host.Handle(acp.MethodSessionRequestPermission, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p acp.RequestPermissionParams
+		_ = json.Unmarshal(raw, &p)
+		var err error
+		res, err = h.ask(ctx, acp.DangerReflectionParams{SessionID: p.SessionID, ToolCallID: p.ToolCall.ToolCallID, Question: "q"})
+		return acp.RequestPermissionResult{}, err
+	})
+	if err := h.appServer.Call(ctx, "item/commandExecution/requestApproval", map[string]any{"threadId": "child", "itemId": "item_1", "command": "ls"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "它只是列目录" || res.Error != "" || res.Unsupported != "" || res.Usage == nil || res.Usage.CachedReadTokens != 90 {
+		t.Fatalf("answer: %+v", res)
+	}
+	cfg, _ := json.Marshal(fork["config"])
+	if fork["threadId"] != "child" || fork["ephemeral"] != true || fork["model"] != "small-model" || fork["modelProvider"] != "vantaloom" || fork["sandbox"] != "read-only" ||
+		string(cfg) != `{"agents":{"enabled":false},"features":{"shell_tool":false},"model_provider":"vantaloom","web_search":"disabled"}` {
+		t.Fatalf("fork: %v", fork)
+	}
+	if strings.Join(after, ", ") != "turn/interrupt fork-1, thread/unsubscribe fork-1" {
+		t.Fatalf("afterwards: %v", after)
+	}
+	select {
+	case u := <-leaked:
+		t.Fatalf("the fork shows up in the conversation: %s", u)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if h.b.waitingThread("item_1") != "" || h.b.forkFor("fork-1") != nil {
+		t.Fatal("left behind")
 	}
 }

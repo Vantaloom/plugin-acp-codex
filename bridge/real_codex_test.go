@@ -56,6 +56,7 @@ type scriptedUpstream struct {
 	Requests []upstreamRequest
 	// CompactFails: compaction requests are answered with a 400.
 	CompactFails bool
+	Ask          *upstreamStep // the answer to a reflection's question (nil: it allows the call)
 }
 
 var (
@@ -146,6 +147,9 @@ func (u *scriptedUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(last, "QUESTION:"):
 		req.Kind = "ask"
 		step = upstreamStep{Text: "<DangerDecision>allow</DangerDecision>"}
+		if u.Ask != nil {
+			step = *u.Ask
+		}
 	default:
 		if steps := u.scripts[req.Script]; u.next[req.Script] < len(steps) {
 			step = steps[u.next[req.Script]]
@@ -878,5 +882,82 @@ func TestRealCodexStopClosesARunningTool(t *testing.T) {
 	}
 	if rows := h.seen("tool_call_update"); len(rows) != 1 || rows[0]["status"] != "failed" || rows[0]["rawOutput"] != "这次调用被停止了" {
 		t.Fatalf("the row of the stopped call: %v", rows)
+	}
+}
+
+// A danger reflection on any call that is waiting for the host is answered by the thread that made it: a Vantaloom tool
+// however Codex got it, and a sub-agent's call.
+func TestRealCodexReflectsOnWaitingCalls(t *testing.T) {
+	look := func(ns string) upstreamStep {
+		return upstreamStep{Calls: []upstreamCall{{Name: "vantaloom_look", Namespace: ns, Args: map[string]any{"page": "p1"}}}}
+	}
+	type run struct {
+		name, model string
+		bridge      Options
+		scripts     map[string][]upstreamStep
+		context     string // what the question must be asked on top of
+	}
+	runs := []run{
+		{"dynamic tool", "", Options{StripNativeTools: true}, map[string][]upstreamStep{"main": {look(""), {Text: "main done"}}}, "script:main"},
+		{"mounted tool", "", Options{}, map[string][]upstreamStep{"main": {look("mcp__vantaloom"), {Text: "main done"}}}, "script:main"},
+	}
+	for _, g := range ownSubagents {
+		runs = append(runs, run{"sub-agent " + g.name, g.model, g.bridge, map[string][]upstreamStep{
+			"main":  {{Calls: []upstreamCall{g.spawn("child")}}, {Calls: []upstreamCall{g.wait}}, {Text: "main done"}},
+			"child": {{Text: "I will look at the page", Calls: look("mcp__vantaloom").Calls}, {Text: "child done"}},
+		}, "I will look at the page"})
+	}
+	for _, r := range runs {
+		t.Run(r.name, func(t *testing.T) {
+			up := newScriptedUpstream(t, r.scripts)
+			var h *realHost
+			var answers []acp.DangerReflectionResult
+			h = startRealCodex(t, realOptions{bridge: r.bridge, model: r.model, upstream: up, onTool: func(c hostToolCall) []any {
+				// First the model answers; then it would rather call a tool, which must not run.
+				for _, step := range []*upstreamStep{nil, {Calls: []upstreamCall{{Name: "exec_command", Args: map[string]any{"cmd": "echo should-not-run"}}}}} {
+					up.mu.Lock()
+					up.Ask = step
+					up.mu.Unlock()
+					var res acp.DangerReflectionResult
+					h.call(acp.MethodVantaloomDangerReflection, acp.DangerReflectionParams{SessionID: h.sid, ToolCallID: c.ToolCallID, Question: "QUESTION: is this dangerous?", TimeoutMs: 20000}, &res)
+					answers = append(answers, res)
+				}
+				return []any{map[string]any{"type": "text", "text": "looked"}}
+			}})
+			h.mustPrompt("r1", "script:main")
+			if len(answers) != 2 {
+				t.Fatalf("%d answers", len(answers))
+			}
+			if a := answers[0]; a.Text != "<DangerDecision>allow</DangerDecision>" || a.Error != "" || a.Unsupported != "" || a.Usage == nil {
+				t.Errorf("the answer: %+v", a)
+			}
+			if a := answers[1]; a.Text != "" || a.Error != "" || a.Unsupported != "" {
+				t.Errorf("the answer of a model that called a tool: %+v", a)
+			}
+			asked := false
+			for _, q := range up.all() {
+				body, _ := json.Marshal(q.Body["input"])
+				if q.Kind == "ask" {
+					asked = asked || strings.Contains(string(body), r.context)
+				} else if strings.Contains(string(body), "QUESTION:") {
+					t.Error("the question is left in the thread's history")
+				}
+			}
+			if !asked {
+				t.Error("the question was not asked on top of the calling thread's context")
+			}
+			seen, _ := json.Marshal(append(h.seen("agent_message_chunk"), h.seen("tool_call")...))
+			if strings.Contains(string(seen), "DangerDecision") || strings.Contains(string(seen), "should-not-run") {
+				t.Errorf("the reflection shows up in the conversation: %s", seen)
+			}
+			if last := h.seen("agent_message_chunk"); !strings.Contains(fmt.Sprint(last[len(last)-1]), "main done") {
+				t.Errorf("the turn did not go on: %v", last)
+			}
+			var late acp.DangerReflectionResult
+			h.call(acp.MethodVantaloomDangerReflection, acp.DangerReflectionParams{SessionID: h.sid, ToolCallID: h.calls()[0].ToolCallID, Question: "QUESTION: again?"}, &late)
+			if late.Unsupported == "" {
+				t.Errorf("a call that is over: %+v", late)
+			}
+		})
 	}
 }

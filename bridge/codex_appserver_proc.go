@@ -94,8 +94,7 @@ type bridgedSession struct {
 	commands *commandLog
 	// persistent: the thread was started non-ephemeral (gateway / direct), so thread/sample can fork it (L75).
 	persistent bool
-	// waitingPermission: item ids whose approval the host is deciding (a reflection samples only for those), guarded by mu.
-	waitingPermission map[string]bool
+	forkConfig map[string]any // for a reflection on one of its sub-agents (reflection_fork.go)
 	// goal: the thread's goal as last reported; goalTurnKey / goalSeq: the turn its tool call id belongs to and the
 	// call's number (goal_turns.go), guarded by mu.
 	goal        *acp.GoalSnapshot
@@ -158,6 +157,8 @@ type Bridge struct {
 	mu             sync.RWMutex
 	gatewayBaseURL string
 	sessions       map[string]*bridgedSession // threadID -> bridgedSession
+	waitingCalls   map[string]string          // tool call id -> the thread waiting for the host with it (thread_sample_reflection.go)
+	forks          map[string]*reflectionFork // threads that only answer a reflection's question (reflection_fork.go)
 	subagents      map[string]*subagentThread // sub-agent threadID -> its caller's session + spawn call (subagent_threads.go)
 }
 
@@ -382,6 +383,9 @@ func (b *Bridge) lookupSession(threadID string) *bridgedSession {
 }
 
 func (b *Bridge) emitACPUpdate(sessionID string, update map[string]any) {
+	if b.forkFor(sessionID) != nil {
+		return // a reflection's own thread is not part of the conversation
+	}
 	// A sub-agent thread's update goes out on its caller's session, tagged with the spawn call (subagent_threads.go).
 	sessionID, update, _ = b.routeUpdate(sessionID, update)
 	_ = b.acpPeer.Notify(acp.MethodSessionUpdate, map[string]any{

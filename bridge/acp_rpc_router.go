@@ -466,6 +466,7 @@ func (b *Bridge) registerACPHandlers() {
 			effort:          b.codexEffort(effort),
 			tools:           toolMap,
 			toolsMounted:    toolMount != nil,
+			forkConfig:      forkConfig(cfgOverrides),
 			offeredTools:    offeredTools,
 			devInstructions: devInstructions,
 

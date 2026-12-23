@@ -70,6 +70,10 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		if json.Unmarshal(raw, &p) != nil || p.ThreadID == "" {
 			return
 		}
+		if f := b.forkFor(p.ThreadID); f != nil {
+			f.onUsage(p.TokenUsage.Last.InputTokens, p.TokenUsage.Last.CachedInputTokens, p.TokenUsage.Last.OutputTokens)
+			return
+		}
 		used := p.TokenUsage.Last.TotalTokens
 		if used == 0 {
 			used = p.TokenUsage.Last.InputTokens + p.TokenUsage.Last.OutputTokens
@@ -161,6 +165,10 @@ func (b *Bridge) registerCodexTurnAndThreadNotifications() {
 		errMsg := ""
 		if p.Turn.Error != nil {
 			errMsg, _ = p.Turn.Error.text()
+		}
+		if f := b.forkFor(p.ThreadID); f != nil {
+			f.onTurnEnd(p.Turn.Status, errMsg)
+			return
 		}
 		sess := b.lookupSession(p.ThreadID)
 		if sess == nil {

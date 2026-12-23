@@ -17,6 +17,10 @@ import (
 // usage, and never lets the response act (a tool call comes back as no text). Nothing is left for the bridge to
 // delete: the fork is Codex's own ephemeral thread. It needs a persistent root thread, which is why gateway / direct
 // threads are started non-ephemeral in the launch's throwaway CODEX_HOME. Codex caps a sample at 30 seconds.
+//
+// The call reflected on may be any that is waiting for the host: one of Codex's own waiting for approval, or one of
+// Vantaloom's tools, whose danger check runs inside the call. It may be a sub-agent's: thread/sample refuses a thread
+// that is not a root one, so there the bridge forks the sub-agent's thread itself (reflection_fork.go).
 
 const codexSampleWait = 90 * time.Second
 
@@ -35,32 +39,29 @@ func (b *Bridge) reflectBySample(ctx context.Context, p acp.DangerReflectionPara
 	if sess == nil {
 		return acp.DangerReflectionResult{Unsupported: "unknown session"}
 	}
+	toolCallID := strings.TrimSpace(p.ToolCallID)
+	threadID := sess.threadID
+	if toolCallID != "" {
+		threadID = b.waitingThread(toolCallID)
+	}
 	sess.mu.Lock()
 	persistent := sess.persistent
-	toolCallID := strings.TrimSpace(p.ToolCallID)
-	turnID := ""
-	allowInProgress := false
-	ready := false
-	if toolCallID == "" {
-		turnID = sess.lastTurnID
-		ready = sess.activeTurn == nil && turnID != ""
-	} else {
-		if sess.activeTurn != nil {
+	turnID := sess.lastTurnID
+	busy := sess.activeTurn != nil
+	if toolCallID != "" {
+		turnID = ""
+		if busy {
 			turnID = sess.activeTurn.turnID
 		}
-		allowInProgress = true
-		ready = turnID != "" && sess.waitingPermission[toolCallID]
 	}
-	threadID := sess.threadID
 	sess.mu.Unlock()
 	switch {
 	case !persistent:
 		return acp.DangerReflectionResult{Unsupported: "这个 Codex 线程是临时的（官方订阅档的自动模式是 Codex 自己的）"}
-	case !ready:
-		if toolCallID == "" {
-			return acp.DangerReflectionResult{Unsupported: "这个会话此刻没有已完成的一轮可供反思"}
-		}
-		return acp.DangerReflectionResult{Unsupported: "这条调用此刻没有在等待执行"}
+	case toolCallID == "" && (busy || turnID == ""):
+		return acp.DangerReflectionResult{Unsupported: "这个会话此刻没有已完成的一轮可供反思"}
+	case threadID == "":
+		return acp.DangerReflectionResult{Unsupported: "这条调用已经不在等待了（执行完了，或者这一轮被停止了）"}
 	case b.codexPeer == nil:
 		return acp.DangerReflectionResult{Unsupported: "codex app-server 没有在运行"}
 	}
@@ -71,21 +72,50 @@ func (b *Bridge) reflectBySample(ctx context.Context, p acp.DangerReflectionPara
 	sctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var res threadSampleResponse
-	err := b.codexPeer.Call(sctx, "thread/sample", map[string]any{
-		"threadId":            threadID,
-		"expectedTurnId":      turnID,
-		"allowInProgressTurn": allowInProgress,
-		"prompt":              p.Question,
-	}, &res)
+	var err error
+	if threadID != sess.threadID {
+		res, err = b.askFork(sctx, sess, threadID, p.Question)
+	} else {
+		err = b.codexPeer.Call(sctx, "thread/sample", map[string]any{
+			"threadId":            threadID,
+			"expectedTurnId":      turnID,
+			"allowInProgressTurn": toolCallID != "",
+			"prompt":              p.Question,
+		}, &res)
+	}
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return acp.DangerReflectionResult{Error: "运行被停止"}
 	case err != nil && errors.Is(sctx.Err(), context.DeadlineExceeded):
 		return acp.DangerReflectionResult{Error: fmt.Sprintf("反思超时（%d 秒）", int(timeout.Seconds()))}
 	case err != nil:
-		return acp.DangerReflectionResult{Error: "codex thread/sample: " + err.Error()}
+		return acp.DangerReflectionResult{Error: "Codex 没能回答：" + err.Error()}
 	}
 	return sampleResult(res, p.MaxOutputBytes)
+}
+
+// waiting marks a call as waiting for the host, in the thread that made it, until the returned func is called.
+func (b *Bridge) waiting(threadID, callID string) func() {
+	if callID == "" {
+		return func() {}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.waitingCalls == nil {
+		b.waitingCalls = map[string]string{}
+	}
+	b.waitingCalls[callID] = threadID
+	return func() {
+		b.mu.Lock()
+		delete(b.waitingCalls, callID)
+		b.mu.Unlock()
+	}
+}
+
+func (b *Bridge) waitingThread(callID string) string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.waitingCalls[callID]
 }
 
 // sampleResult maps Codex's answer. No text means the model tried a tool call (Codex does not hand it out) or said
