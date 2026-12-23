@@ -20,6 +20,9 @@
     "filesystem",
     "network"
   ],
+  "requires": {
+    "official.conversations": "3.2.0"
+  },
   "defaultEnabled": true,
   "hue": 195,
   "hasSettings": true,
