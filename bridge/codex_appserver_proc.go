@@ -4,8 +4,8 @@
 //     reflection can `thread/sample` them — Vantaloom's `plugins/conversations` remains the authoritative store.
 //   - Injects cross-agent prior conversation turns (`Vantaloom Agent`, earlier runs, imported sessions) directly
 //     into Codex's in-memory thread context via `thread/inject_items`.
-//   - Bridges Vantaloom's `core.harness` MCP tools (`MCP-over-ACP` `mcp/message` or HTTP MCP) into Codex's
-//     `dynamicTools` + `item/tool/call` RPCs without writing temporary MCP config files to `~/.codex`.
+//   - Hands Codex Vantaloom's tools without writing to `~/.codex`: as `dynamicTools` when its own tools are off, else as
+//     an MCP server on the loopback (tool_mount.go), which its sub-agents have too.
 package bridge
 
 import (
