@@ -8,6 +8,13 @@
   "category": "expert",
   "summary": "在工作台里使用 OpenAI Codex",
   "description": "把本机的 Codex 接进工作台。可以用官方订阅、直连端点或模型网关。已有的 Codex 会话可以导入后接着聊。",
+  "translations": {
+    "en": {
+      "name": "OpenAI Codex",
+      "summary": "Use OpenAI Codex in the workbench",
+      "description": "Connects the Codex on this computer to the workbench. Use your official subscription, a direct endpoint or the model gateway. Existing Codex conversations can be imported and continued."
+    }
+  },
   "permissions": [
     "process",
     "filesystem",
