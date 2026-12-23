@@ -271,7 +271,7 @@ func (b *Bridge) registerCodexItemNotifications() {
 			if st == "failed" {
 				acpSt = "failed"
 			}
-			resBytes, _ := json.Marshal(p.Item["result"])
+			resBytes, _ := json.Marshal(mcpRowOutput(p.Item))
 			b.emitACPUpdate(p.ThreadID, map[string]any{
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    itemID,
@@ -300,7 +300,7 @@ func (b *Bridge) registerCodexItemNotifications() {
 				acpSt = "failed"
 			}
 			rawIn, _ := json.Marshal(p.Item)
-			rawOut, _ := json.Marshal(p.Item["agentsStates"])
+			rawOut, _ := json.Marshal(b.subagentReports(p.Item))
 			b.emitACPUpdate(p.ThreadID, map[string]any{
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    itemID,

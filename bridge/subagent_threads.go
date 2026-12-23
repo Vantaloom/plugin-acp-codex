@@ -306,6 +306,27 @@ func (b *Bridge) collabCallTitle(tool string, item map[string]any) string {
 	return tool
 }
 
+// subagentReports is what a multi-agent call brought back: the last message of each sub-agent it was about ("" while
+// they have none yet).
+func (b *Bridge) subagentReports(item map[string]any) string {
+	states, _ := item["agentsStates"].(map[string]any)
+	receivers, _ := item["receiverThreadIds"].([]any)
+	var reports []string
+	for _, r := range receivers {
+		id, _ := r.(string)
+		state, _ := states[id].(map[string]any)
+		text, _ := state["message"].(string)
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		if sa := b.subagentOf(id); len(receivers) > 1 && sa != nil && sa.title != "" {
+			text = sa.title + "：\n" + text
+		}
+		reports = append(reports, text)
+	}
+	return strings.Join(reports, "\n\n")
+}
+
 // taskTitle is the first line of a spawn's task ("" without one).
 func taskTitle(item map[string]any) string {
 	prompt, _ := item["prompt"].(string)

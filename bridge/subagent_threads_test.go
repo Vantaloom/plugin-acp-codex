@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,5 +130,22 @@ func TestCollabCallTitle(t *testing.T) {
 	}
 	if got := b.collabCallTitle("wait", map[string]any{"receiverThreadIds": []any{"unknown"}}); got != "wait" {
 		t.Fatalf("wait on an unknown agent = %q", got)
+	}
+}
+
+func TestSubagentReports(t *testing.T) {
+	b := New(strings.NewReader(""), io.Discard, Options{})
+	b.sessions["root"] = &bridgedSession{threadID: "root"}
+	b.addSubagent("root", "c1", "a1", "看前端", "")
+	b.addSubagent("root", "c2", "a2", "看后端", "")
+	states := map[string]any{"a1": map[string]any{"status": "completed", "message": "前端没问题"}, "a2": map[string]any{"status": "pendingInit", "message": nil}}
+	if got := b.subagentReports(map[string]any{"receiverThreadIds": []any{"a2"}, "agentsStates": states}); got != "" {
+		t.Errorf("just started: %q", got)
+	}
+	if got := b.subagentReports(map[string]any{"receiverThreadIds": []any{"a1"}, "agentsStates": states}); got != "前端没问题" {
+		t.Errorf("one: %q", got)
+	}
+	if got := b.subagentReports(map[string]any{"receiverThreadIds": []any{"a1", "a2"}, "agentsStates": states}); got != "看前端：\n前端没问题" {
+		t.Errorf("both: %q", got)
 	}
 }

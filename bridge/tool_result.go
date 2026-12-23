@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 
 	"vantaloom.dev/sdk/go/acp"
@@ -98,4 +99,27 @@ func (o toolOutcome) rowUpdate(callID, toolName string) map[string]any {
 		upd["locations"] = o.locations
 	}
 	return upd
+}
+
+// mcpRowOutput is what the flow keeps of a call to an MCP server of the user's: its result without the images' bytes,
+// or why it failed.
+func mcpRowOutput(item map[string]any) any {
+	result, _ := item["result"].(map[string]any)
+	if result == nil {
+		if e, _ := item["error"].(map[string]any); e != nil {
+			return map[string]any{"content": []any{map[string]any{"type": "text", "text": e["message"]}}, "isError": true}
+		}
+		return item["result"]
+	}
+	content, _ := result["content"].([]any)
+	kept := make([]any, 0, len(content))
+	for _, c := range content {
+		if block, _ := c.(map[string]any); block["type"] == "image" {
+			c = map[string]any{"type": "image", "mimeType": block["mimeType"]}
+		}
+		kept = append(kept, c)
+	}
+	out := maps.Clone(result)
+	out["content"] = kept
+	return out
 }

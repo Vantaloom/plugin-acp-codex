@@ -73,3 +73,24 @@ func TestDirectRelaySubagentTask(t *testing.T) {
 		t.Fatalf("the task is lost: %s (%v)", raw, err)
 	}
 }
+
+// A call to the user's own MCP server: the row keeps its text, not the bytes of its images, and says why it failed.
+func TestOwnMCPServerRow(t *testing.T) {
+	row := func(item string) string {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(item), &m); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(mcpRowOutput(m))
+		return string(out)
+	}
+	if got := row(`{"result":{"content":[{"type":"text","text":"ok"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"structuredContent":null}}`); got != `{"content":[{"text":"ok","type":"text"},{"mimeType":"image/png","type":"image"}],"structuredContent":null}` {
+		t.Errorf("result: %s", got)
+	}
+	if got := row(`{"result":null,"error":{"message":"timed out"}}`); got != `{"content":[{"text":"timed out","type":"text"}],"isError":true}` {
+		t.Errorf("failure: %s", got)
+	}
+	if got := row(`{"query":"x"}`); got != "null" {
+		t.Errorf("a web search: %s", got)
+	}
+}
