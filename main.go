@@ -74,7 +74,7 @@ func codexExtraSearchDirsFor(goos, home, localAppData, appData string) []string 
 func codexAdapterSpec() adapterkit.Spec {
 	return adapterkit.Spec{
 		DirectURLShape:          llmwire.CLIURLVersioned,
-		PluginID:                "official.codex",
+		PluginID:                "official.acp-codex",
 		RuntimeID:               "codex",
 		DisplayName:             "Codex",
 		SortOrder:               20,
@@ -226,8 +226,8 @@ func codexAdapterSpec() adapterkit.Spec {
 						// the mount also lists Vantaloom's file tools and the bridge hands them over for such a model
 						// (bridge/direct_file_tools.go). Knowing the model or not depends on the model: a switch restarts.
 						draft.MountExtraTools = append(bridge.DirectFileTools(), pluginWebReadTool)
-						if !native.NativeSearch(nativeWebSearchWorks(directURL)) {
-							// H11 (web_search_mount.go): the hosted web_search needs OpenAI's API; the plugin's search instead.
+						if !native.NativeSearch() {
+							// The Chat translator and agents with hosted search off use the plugin.
 							draft.SessionNewMeta["nativeWebSearchOff"] = true
 							draft.MountExtraTools = append(draft.MountExtraTools, pluginWebSearchTool)
 						}
@@ -311,10 +311,8 @@ func codexAdapterSpec() adapterkit.Spec {
 				codexCfg["features"] = map[string]any{"shell_tool": false}
 			}
 			if isDirect {
-				if native, err := bridge.NativeDirectConfig(req.GetDirectBaseUrl(), req.GetUserOverride().GetExtraEnv()[bridge.DirectOptionsEnv], false, nil); err != nil {
-					return err
-				} else if native != nil && (native.Pirten || req.GetUserOverride().GetExtraEnv()[bridge.DirectOptionsEnv] != "") {
-					return errors.New("Pirten 和高级直连设置需要原版 codex，请在运行环境选择 codex 可执行文件")
+				if req.GetUserOverride().GetExtraEnv()[bridge.DirectOptionsEnv] != "" {
+					return errors.New("高级直连设置需要原版 codex，请在运行环境选择 codex 可执行文件")
 				}
 				directURL := llmwire.NormalizeCLIBaseURL(req.GetDirectBaseUrl(), llmwire.CLIURLVersioned)
 				if directURL == "" {
@@ -340,9 +338,6 @@ func codexAdapterSpec() adapterkit.Spec {
 					if len(cleanHeaders) > 0 {
 						providerSpec["http_headers"] = cleanHeaders
 					}
-				}
-				if !nativeWebSearchWorks(directURL) {
-					codexCfg["web_search"] = "disabled" // H11: the hosted tool needs OpenAI's API
 				}
 				codexCfg["model_provider"] = "vantaloom_direct"
 				codexCfg["model_providers"] = map[string]any{
@@ -398,34 +393,6 @@ func codexAdapterSpec() adapterkit.Spec {
 	}
 }
 
-func pirtenSpec() adapterkit.Spec {
-	spec := codexAdapterSpec()
-	spec.PluginID = "official.pirten-codex"
-	spec.RuntimeID = "pirten-codex"
-	spec.DisplayName = "Pirten Codex"
-	spec.SortOrder++
-	spec.SupportsOfficialSubscription = false
-	spec.SupportsGatewayOverride = false
-	spec.DefaultTrackMode = acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT
-	spec.CandidateBins = []string{"codex"}
-	spec.SubscriptionProbeRelPaths = nil
-	spec.DiscoverAgentCachedModels = nil
-	launch := spec.CustomizeLaunch
-	spec.CustomizeLaunch = func(ctx context.Context, req *acphostv1.PrepareLaunchRequest, draft *adapterkit.LaunchDraft) error {
-		if draft.EffectiveTrackMode != spec.DefaultTrackMode || !bridge.IsNativeCodexCLI(draft.ExecutablePath) {
-			return errors.New("Pirten Codex 需要原版 codex 和专属直连模式")
-		}
-		if !bridge.IsPirten(req.GetDirectBaseUrl()) {
-			return errors.New("Pirten Codex 仅支持 https://api.pirten.com 或 https://free.pirten.com 的 Responses 端点")
-		}
-		if strings.TrimSpace(req.GetDirectApiKey()) == "" {
-			return errors.New("请在 Pirten Codex 设置中填写 API Key")
-		}
-		return launch(ctx, req, draft)
-	}
-	return spec
-}
-
 func main() {
 	for i := 1; i < len(os.Args); i++ {
 		if os.Args[i] == flagBridgeAppServer && i+1 < len(os.Args) {
@@ -452,10 +419,6 @@ func main() {
 		}
 	}
 
-	if os.Getenv("VTL_PLUGIN_ID") == "official.pirten-codex" {
-		runPirten()
-		return
-	}
 	adapterkit.RunAdapterPlugin(codexAdapterSpec())
 }
 

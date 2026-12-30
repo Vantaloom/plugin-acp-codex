@@ -1,4 +1,4 @@
 dist/
 *.vtlx
 *.exe
-plugins/*/web/
+web/

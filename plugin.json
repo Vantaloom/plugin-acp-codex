@@ -1,18 +1,18 @@
 {
   "id": "official.acp-codex",
   "name": "OpenAI Codex",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api": "1.2",
   "publisher": "Vantaloom",
   "official": true,
   "category": "expert",
-  "summary": "OpenAI Codex 与 Pirten Codex 两个独立适配器",
-  "description": "使用原版 Codex 直连 Responses，可设置 WebSocket、模型目录、上下文窗口和重试策略。Pirten Codex 可单独启用。",
+  "summary": "在工作台里使用 OpenAI Codex",
+  "description": "通过原版 Codex 使用官方订阅、专属直连或模型网关。直连支持手动配置 Responses WebSocket、模型目录、上下文窗口和重试。",
   "translations": {
     "en": {
       "name": "OpenAI Codex",
-      "summary": "Separate OpenAI Codex and Pirten Codex adapters",
-      "description": "Use native Codex Responses with WebSockets, model discovery, context limits and retries. Enable Pirten Codex separately."
+      "summary": "Use OpenAI Codex in the workbench",
+      "description": "Use the Codex CLI with a subscription, a direct endpoint or the gateway. Configure Responses WebSockets, model discovery, context limits and retries per agent."
     }
   },
   "permissions": [
@@ -23,10 +23,16 @@
   "requires": {
     "official.conversations": "3.3.5"
   },
+  "defaultEnabled": true,
   "hue": 195,
-  "kind": "suite",
-  "plugins": [
-    "official.codex",
-    "official.pirten-codex"
-  ]
+  "hasSettings": true,
+  "routes": [],
+  "provides": [
+    "acp.adapter.codex"
+  ],
+  "optionalInject": [],
+  "frontend": {
+    "entry": "web/index.mjs",
+    "css": "web/style.css"
+  }
 }

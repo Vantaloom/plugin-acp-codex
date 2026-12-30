@@ -22,7 +22,6 @@ const directKeyEnv = "VTL_DIRECT_UPSTREAM_KEY"
 type DirectConfig struct {
 	Config map[string]any
 	Env    []string
-	Pirten bool
 }
 
 func (d *DirectConfig) Apply(cfg map[string]any) {
@@ -37,27 +36,13 @@ func (d *DirectConfig) Apply(cfg map[string]any) {
 	}
 }
 
-func (d *DirectConfig) NativeSearch(fallback bool) bool {
-	if d == nil {
-		return fallback
-	}
-	if mode, ok := d.Config["web_search"].(string); ok {
-		return mode != "disabled"
-	}
-	return fallback
+func (d *DirectConfig) NativeSearch() bool {
+	return d != nil && d.Config["web_search"] != "disabled"
 }
 
 func (d *DirectConfig) Model() string {
 	model, _ := d.Config["model"].(string)
 	return model
-}
-
-// Only the two HTTPS origins use Pirten defaults. In particular a path,
-// subdomain, redirect or provider name must never select a different host.
-func IsPirten(rawURL string) bool {
-	u, err := url.Parse(llmwire.NormalizeCLIBaseURL(rawURL, llmwire.CLIURLVersioned))
-	return err == nil && u.User == nil && u.Scheme == "https" && u.RawQuery == "" && !isChatCompletionsAddress(rawURL) &&
-		(strings.EqualFold(u.Host, "api.pirten.com") || strings.EqualFold(u.Host, "free.pirten.com"))
 }
 
 func checkAuxiliaryURL(base *url.URL, raw string, realtime bool) error {
@@ -95,30 +80,7 @@ func NativeDirectConfig(rawURL, options string, hasKey bool, headers map[string]
 	}
 	features := map[string]any{}
 	cfg := map[string]any{}
-	d := &DirectConfig{Config: cfg, Pirten: IsPirten(rawURL)}
-	defaults := map[string]string{}
-	if d.Pirten {
-		providerID = "OpenAI"
-		provider["name"] = providerID
-		provider["supports_websockets"] = true
-		provider["model_catalog_url"] = base + "/models"
-		provider["request_max_retries"] = 16
-		provider["stream_max_retries"] = 20
-		defaults["X-Openai-Actor-Authorization"] = "local-image-extension"
-		cfg["model"] = "gpt-6.3-astra"
-		cfg["review_model"] = cfg["model"]
-		cfg["web_search"] = "live"
-		cfg["experimental_realtime_ws_base_url"] = "wss" + strings.TrimPrefix(base, "https")
-		cfg["model_reasoning_effort"] = "max"
-		cfg["model_context_window"] = 400000
-		cfg["model_auto_compact_token_limit"] = 360000
-		cfg[codexSandboxWorkspaceWriteKey] = map[string]any{"network_access": true}
-		for _, k := range []string{"api_key_model_discovery", "image_generation", "responses_websockets_v2", "goals"} {
-			features[k] = true
-		}
-	}
-	cfg["model_provider"] = providerID
-	cfg["model_providers"] = map[string]any{providerID: provider}
+	d := &DirectConfig{Config: cfg}
 	var overrides map[string]any
 	if options != "" && json.Unmarshal([]byte(options), &overrides) != nil {
 		return nil, errors.New("Codex 直连高级选项格式错误")
@@ -128,6 +90,12 @@ func NativeDirectConfig(rawURL, options string, hasKey bool, headers map[string]
 		flag, isBool := v.(bool)
 		num, isNumber := v.(float64)
 		switch k {
+		case "model_provider":
+			if !isString || !validProviderID(value) {
+				return nil, errors.New("Codex 提供商 ID 仅支持字母、数字、下划线和连字符，且不能使用内置 ID")
+			}
+			providerID = value
+			provider["name"] = value
 		case "network_access":
 			if !isBool {
 				return nil, errors.New("Codex network_access 需要布尔值")
@@ -173,6 +141,8 @@ func NativeDirectConfig(rawURL, options string, hasKey bool, headers map[string]
 			return nil, fmt.Errorf("Codex 不支持高级选项 %q", k)
 		}
 	}
+	cfg["model_provider"] = providerID
+	cfg["model_providers"] = map[string]any{providerID: provider}
 	if len(features) > 0 {
 		cfg["features"] = features
 	}
@@ -187,16 +157,24 @@ func NativeDirectConfig(rawURL, options string, hasKey bool, headers map[string]
 		if !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(headers[k]) || envHeaders[name] != "" {
 			return nil, errors.New("Codex 直连的请求头无效或重复")
 		}
-		delete(defaults, name)
 		envName := fmt.Sprintf("VTL_CODEX_HEADER_SECRET_%d", len(envHeaders))
 		envHeaders[name] = envName
 		d.Env = append(d.Env, envName+"="+headers[k])
-	}
-	if len(defaults) > 0 {
-		provider["http_headers"] = defaults
 	}
 	if len(envHeaders) > 0 {
 		provider["env_http_headers"] = envHeaders
 	}
 	return d, nil
+}
+
+func validProviderID(id string) bool {
+	if id == "" || id == "openai" || id == "ollama" || id == "lmstudio" {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }

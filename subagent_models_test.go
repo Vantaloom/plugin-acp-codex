@@ -159,13 +159,13 @@ func TestCodexDirectAsksForFileTools(t *testing.T) {
 	res, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
 		TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT, RuntimeDataDir: t.TempDir(),
 		DirectBaseUrl: "https://relay.example.com/v1", ModelId: "deepseek-v4.1-flash-1017",
-		UserOverride: &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin},
+		UserOverride: &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin, ExtraEnv: map[string]string{"VTL_CODEX_DIRECT_OPTIONS": `{"web_search":"disabled"}`}},
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := res.Msg.GetPlan()
-	// The three file tools, and (H11) the web search plugin's reader and — the endpoint is not OpenAI's — its search.
+	// With native search disabled the web plugin supplies both search and page reading.
 	if !plan.GetCrossAgentToolsOnly() || len(plan.GetMountExtraTools()) != 5 || !plan.GetRestartOnModelChange() {
 		t.Fatalf("direct plan: crossAgentOnly=%v extra=%v restart=%v", plan.GetCrossAgentToolsOnly(), plan.GetMountExtraTools(), plan.GetRestartOnModelChange())
 	}
@@ -187,11 +187,11 @@ func TestCodexDirectAsksForFileTools(t *testing.T) {
 	var meta map[string]any
 	_ = json.Unmarshal([]byte(plan.GetSessionNewMetaJson()), &meta)
 	if meta["nativeWebSearchOff"] != true {
-		t.Fatalf("direct, not OpenAI: native web_search not switched off: %v", meta)
+		t.Fatalf("direct: native web_search not switched off: %v", meta)
 	}
 	own, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
 		TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT, RuntimeDataDir: t.TempDir(),
-		DirectBaseUrl: "https://api.openai.com/v1", ModelId: "gpt-5.5",
+		DirectBaseUrl: "https://relay.example.com/v1", ModelId: "gpt-5.5",
 		UserOverride: &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin},
 	}))
 	if err != nil {
@@ -200,7 +200,7 @@ func TestCodexDirectAsksForFileTools(t *testing.T) {
 	meta = nil
 	_ = json.Unmarshal([]byte(own.Msg.GetPlan().GetSessionNewMetaJson()), &meta)
 	if extra := own.Msg.GetPlan().GetMountExtraTools(); len(extra) != 4 || extra[3] != "vantaloom_web_read" || meta["nativeWebSearchOff"] != nil {
-		t.Fatalf("direct to OpenAI keeps web_search, mounts the reader: extra=%v meta=%v", extra, meta)
+		t.Fatalf("native direct keeps web_search, mounts the reader: extra=%v meta=%v", extra, meta)
 	}
 	official, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
 		TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_OFFICIAL_SUBSCRIPTION, RuntimeDataDir: t.TempDir(),

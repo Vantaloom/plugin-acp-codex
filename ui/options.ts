@@ -1,8 +1,7 @@
 export const envKey = "VTL_CODEX_DIRECT_OPTIONS"
-export const origins = ["https://api.pirten.com/v1", "https://free.pirten.com/v1"]
-export const pirtenModel = "gpt-6.3-astra"
 
 export const fields = {
+  model_provider: "text",
   model: "text",
   review_model: "text",
   model_reasoning_effort: ["minimal", "low", "medium", "high", "xhigh", "max"],
@@ -28,27 +27,13 @@ export const fields = {
 
 export type Values = Record<string, string | number | boolean>
 
-export function defaults(url: string): Values {
-  const base = url.trim().replace(/\/(responses|models)\/?$/, "").replace(/\/$/, "")
-  const endpoint = origins.find(origin => origin === base || origin === base + "/v1")
-  if (!endpoint) return {}
-  return {
-    model: pirtenModel, review_model: pirtenModel, model_reasoning_effort: "max",
-    model_context_window: 400000, model_auto_compact_token_limit: 360000,
-    supports_websockets: true, responses_websockets_v2: true, api_key_model_discovery: true,
-    experimental_realtime_ws_base_url: endpoint.replace(/^https:/, "wss:"),
-    model_catalog_url: endpoint + "/models", stream_max_retries: 20, request_max_retries: 16,
-    web_search: "live", image_generation: true, goals: true, network_access: true,
-  }
-}
-
 export type Form = Record<string, string>
 
 // Header overrides are public configuration. Leave pre-existing private headers
 // alone and never show their values in the editor.
-export const sensitive = /authorization|cookie|token|secret|api[-_]?key|password/i
+const sensitive = /^(?:proxy-)?authorization$|cookie|token|secret|api[-_]?key|password/i
 export function privateHeader(name: string) {
-  return sensitive.test(name) && name.toLowerCase() !== "x-openai-actor-authorization"
+  return sensitive.test(name)
 }
 
 export function parseOptions(form: Form, url: string) {
@@ -65,6 +50,7 @@ export function parseOptions(form: Form, url: string) {
       options[key] = value === "true"
     } else {
       if (type !== "text" && !(type as readonly string[]).includes(value)) throw Error(key)
+      if (key === "model_provider" && (!/^[A-Za-z0-9_-]+$/.test(value) || ["openai","ollama","lmstudio"].includes(value))) throw Error(key)
       if (key.endsWith("_url")) {
         const base = new URL(url.includes("://") ? url : "https://" + url)
         const candidate = new URL(value)
@@ -75,8 +61,7 @@ export function parseOptions(form: Form, url: string) {
       options[key] = value
     }
   }
-  const merged = { ...defaults(url), ...options }
-  if (Number(merged.model_auto_compact_token_limit) > Number(merged.model_context_window)) {
+  if (Number(options.model_auto_compact_token_limit) > Number(options.model_context_window)) {
     throw Error("model_auto_compact_token_limit")
   }
   return options
