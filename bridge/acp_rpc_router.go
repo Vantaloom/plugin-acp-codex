@@ -267,6 +267,10 @@ func (b *Bridge) registerACPHandlers() {
 		} else if directTrack {
 			stripNative = false
 			gwURL = ""
+			modelID = directModelSlug(modelID)
+			if b.nativeDirect != nil && (modelID == "" || modelID == "default") {
+				modelID = b.nativeDirect.Model()
+			}
 		}
 		preserveNativeFingerprint := officialTrack
 
@@ -296,7 +300,7 @@ func (b *Bridge) registerACPHandlers() {
 		case directTrack:
 			// Codex keeps its own tools — and gets the file tools for a model it does not know, which has no apply_patch
 			// (H2, direct_file_tools.go).
-			offered = directTrackTools(dynamicSpecs, !b.codexKnowsModel(ctx, directModelSlug(modelID)))
+			offered = directTrackTools(dynamicSpecs, !b.codexKnowsModel(ctx, modelID))
 		case stripNative:
 			models, err := subagentModelsOf(p.Meta)
 			if err != nil {
@@ -377,14 +381,6 @@ func (b *Bridge) registerACPHandlers() {
 			}
 		}
 		devInstructions, _ := startParams["developerInstructions"].(string)
-		if directTrack {
-			if idx := strings.Index(modelID, "::"); idx >= 0 && idx+2 < len(modelID) {
-				modelID = modelID[idx+2:]
-			}
-			if b.nativeDirect != nil && (modelID == "" || modelID == "default") {
-				modelID = b.nativeDirect.Model()
-			}
-		}
 		if modelID != "" && modelID != "default" {
 			startParams["model"] = modelID
 		}

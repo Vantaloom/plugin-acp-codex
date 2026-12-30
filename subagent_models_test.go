@@ -159,7 +159,10 @@ func TestCodexDirectAsksForFileTools(t *testing.T) {
 	res, err := h.PrepareLaunch(context.Background(), connect.NewRequest(&acphostv1.PrepareLaunchRequest{
 		TrackMode: acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT, RuntimeDataDir: t.TempDir(),
 		DirectBaseUrl: "https://relay.example.com/v1", ModelId: "deepseek-v4.1-flash-1017",
-		UserOverride: &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin, ExtraEnv: map[string]string{"VTL_CODEX_DIRECT_OPTIONS": `{"web_search":"disabled"}`}},
+		UserOverride: &acphostv1.RuntimeOverrideConfig{ExecutablePath: bin, ExtraEnv: map[string]string{
+			"VTL_CODEX_DIRECT_OPTIONS": `{"web_search":"live"}`,
+			"VTL_ACP_DIRECT_OPTIONS":   `{"web_search":"disabled"}`,
+		}},
 	}))
 	if err != nil {
 		t.Fatal(err)

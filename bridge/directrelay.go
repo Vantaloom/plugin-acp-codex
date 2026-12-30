@@ -1,10 +1,8 @@
 package bridge
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,7 +12,7 @@ import (
 	"vantaloom.dev/sdk/go/llmwire"
 )
 
-// directCodexRelay provides an in-process loopback (`127.0.0.1:0/v1`) adapter for `Codex` Dedicated Direct (`DirectTrack`).
+// Only an explicit Chat Completions URL needs the loopback Responses translator.
 type directCodexRelay struct {
 	rawBaseURL    string
 	apiKey        string
@@ -22,7 +20,6 @@ type directCodexRelay struct {
 	client        *http.Client
 	ln            net.Listener
 	srv           *http.Server
-	chatOnly      bool
 	onRetry       func(attempt, maxRetries, httpStatus int, msg string)
 	onTerminalErr func(httpStatus int, msg string)
 }
@@ -34,8 +31,8 @@ func isChatCompletionsAddress(rawBaseURL string) bool {
 
 func startDirectCodexRelay(rawBaseURL, apiKey, headersJSON string) (*directCodexRelay, error) {
 	trimmed := strings.TrimSpace(rawBaseURL)
-	if trimmed == "" {
-		return nil, errors.New("direct codex relay requires a non-empty base URL")
+	if !isChatCompletionsAddress(trimmed) {
+		return nil, errors.New("Codex translation requires a Chat Completions endpoint")
 	}
 	var hdrs map[string]string
 	if strings.TrimSpace(headersJSON) != "" {
@@ -53,7 +50,6 @@ func startDirectCodexRelay(rawBaseURL, apiKey, headersJSON string) (*directCodex
 		headers:    hdrs,
 		client:     llmwire.UpstreamHTTPClientForTarget(trimmed, os.Getenv("VTL_OUTBOUND_PROXY_URL")),
 		ln:         ln,
-		chatOnly:   isChatCompletionsAddress(trimmed),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", r.handleModels)
@@ -118,33 +114,6 @@ func (r *directCodexRelay) handleModels(w http.ResponseWriter, req *http.Request
 	_, _ = io.Copy(w, resp.Body)
 }
 
-func isModelLevelNotFound404(errBody string) bool {
-	trimmed := strings.TrimSpace(errBody)
-	if trimmed == "" {
-		return false
-	}
-	var parsed struct {
-		Error *struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    any    `json:"code"`
-		} `json:"error"`
-	}
-	if json.Unmarshal([]byte(trimmed), &parsed) == nil && parsed.Error != nil {
-		codeStr := strings.ToLower(fmt.Sprint(parsed.Error.Code))
-		msgLow := strings.ToLower(parsed.Error.Message)
-		if strings.Contains(codeStr, "model_not_found") || strings.Contains(codeStr, "model") {
-			return true
-		}
-		if strings.Contains(msgLow, "model") &&
-			(strings.Contains(msgLow, "not found") || strings.Contains(msgLow, "does not exist") || strings.Contains(msgLow, "not exist") || strings.Contains(msgLow, "unavailable")) {
-			return true
-		}
-	}
-	low := strings.ToLower(trimmed)
-	return strings.Contains(low, "model_not_found")
-}
-
 func (r *directCodexRelay) handleResponses(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		http.Error(w, "websocket responses upgrade not supported on direct relay; use HTTP POST", http.StatusMethodNotAllowed)
@@ -155,69 +124,5 @@ func (r *directCodexRelay) handleResponses(w http.ResponseWriter, req *http.Requ
 		writeOpenAIJSONErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if r.chatOnly {
-		r.translateResponsesViaChatV1(w, req.Context(), rawBody)
-		return
-	}
-
-	respURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "openai-responses")
-	upReq, rErr := http.NewRequestWithContext(req.Context(), http.MethodPost, respURL, bytes.NewReader(rawBody))
-	if rErr != nil {
-		writeOpenAIJSONErr(w, http.StatusBadRequest, rErr.Error())
-		return
-	}
-	r.applyHeaders(upReq.Header)
-	upReq.Header.Set("Accept", "text/event-stream")
-	resp, doErr := r.client.Do(upReq)
-	if doErr != nil {
-		writeOpenAIJSONErr(w, http.StatusFailedDependency, "connection_failed: "+doErr.Error())
-		return
-	}
-	defer resp.Body.Close()
-	noResponsesAPI := resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented
-	if resp.StatusCode == http.StatusNotFound {
-		errBody := llmwire.ReadBoundedErrorBody(resp.Body)
-		if isModelLevelNotFound404(errBody) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(errBody))
-			return
-		}
-		r.failNoResponsesAPI(w, respURL, resp.StatusCode, errBody)
-		return
-	}
-	if noResponsesAPI {
-		r.failNoResponsesAPI(w, respURL, resp.StatusCode, llmwire.ReadBoundedErrorBody(resp.Body))
-		return
-	}
-	for k, vals := range resp.Header {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 16*1024)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			_, _ = w.Write(buf[:n])
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if readErr != nil {
-			break
-		}
-	}
-}
-
-func (r *directCodexRelay) failNoResponsesAPI(w http.ResponseWriter, respURL string, status int, body string) {
-	msg := fmt.Sprintf("专属直连地址不支持 Responses 接口（%s 回 HTTP %d）；如果它只有 chat 接口，请把地址写成以 /chat/completions 结尾 / "+
-		"the direct endpoint has no Responses API (%s answered HTTP %d); for a chat-completions endpoint, end the address with /chat/completions: %s",
-		respURL, status, respURL, status, strings.TrimSpace(body))
-	if r.onTerminalErr != nil {
-		r.onTerminalErr(status, msg)
-	}
-	writeOpenAIJSONErr(w, http.StatusFailedDependency, msg)
+	r.translateResponsesViaChatV1(w, req.Context(), rawBody)
 }
