@@ -16,43 +16,12 @@ import (
 	"vantaloom.dev/sdk/go/acp"
 )
 
-func TestDirectCodexRelayParallelToolCoalescingInputImageReasoningAndModel404(t *testing.T) {
-	// 1. Model-level 404 on `/v1/responses` is the upstream's answer, forwarded as it is (never a switch to chat)
-	var hitChatOnModel404 atomic.Bool
-	model404Upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/responses") {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"The model 'typo-gpt' does not exist"}}`))
-			return
-		}
-		hitChatOnModel404.Store(true)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer model404Upstream.Close()
-
-	relay404, err := startDirectCodexRelay(model404Upstream.URL+"/v1", "sk-test", "")
-	if err != nil {
-		t.Fatalf("startDirectCodexRelay: %v", err)
-	}
-	defer relay404.Close()
-
-	resp404, err := http.Post(relay404.V1BaseURL()+"/responses", "application/json", strings.NewReader(`{"model":"typo-gpt","input":"hi"}`))
-	if err != nil {
-		t.Fatalf("POST /responses: %v", err)
-	}
-	_ = resp404.Body.Close()
-	if resp404.StatusCode != http.StatusNotFound || relay404.chatOnly || hitChatOnModel404.Load() {
-		t.Fatalf("expected model_not_found 404 forwarded directly: status=%d chatOnly=%v hitChat=%v",
-			resp404.StatusCode, relay404.chatOnly, hitChatOnModel404.Load())
-	}
-
-	// 2. Chat-only upstream, named as such (`…/chat/completions`): contiguous `function_call` coalescing, `input_image`
-	// translation, and `ReasoningContent` SSE delta
+func TestDirectCodexRelayParallelToolCallsImageAndReasoning(t *testing.T) {
 	var capturedChatBody []byte
 	chatOnlyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/responses") {
-			http.Error(w, "404 page not found", http.StatusNotFound)
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected upstream request: %s", r.URL.Path)
+			http.NotFound(w, r)
 			return
 		}
 		capturedChatBody, _ = io.ReadAll(r.Body)

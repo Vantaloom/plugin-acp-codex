@@ -347,7 +347,7 @@ func (b *Bridge) ensureCodexAppServer(parentCtx context.Context) error {
 		for _, kv := range os.Environ() {
 			key, _, _ := strings.Cut(kv, "=")
 			switch strings.ToUpper(key) {
-			case "VTL_CODEX_DIRECT_KEY", "VTL_CODEX_DIRECT_HEADERS", DirectOptionsEnv, directKeyEnv:
+			case "VTL_CODEX_DIRECT_KEY", "VTL_CODEX_DIRECT_HEADERS", DirectOptionsEnv, FrozenOptionsEnv, directKeyEnv:
 				continue
 			case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
 				if b.nativeDirect != nil && os.Getenv("VTL_OUTBOUND_PROXY_URL") == "" {

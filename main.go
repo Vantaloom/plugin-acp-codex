@@ -11,6 +11,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,6 +112,8 @@ func codexAdapterSpec() adapterkit.Spec {
 		CustomizeLaunch: func(_ context.Context, req *acphostv1.PrepareLaunchRequest, draft *adapterkit.LaunchDraft) error {
 			isOfficial := draft.EffectiveTrackMode == acphostv1.AgentTrackMode_AGENT_TRACK_MODE_OFFICIAL_SUBSCRIPTION
 			isDirect := draft.EffectiveTrackMode == acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT
+			env := req.GetUserOverride().GetExtraEnv()
+			options := cmp.Or(env[bridge.FrozenOptionsEnv], env[bridge.DirectOptionsEnv])
 			// L75: the CLI's own auto mode guards "auto" on the official subscription (「有的全用他们的」); every other track
 			// uses the host's auto mode (the CLI asks for each command, builtin.auto-approval answers).
 			draft.NativeAutoMode = isOfficial
@@ -191,10 +194,10 @@ func codexAdapterSpec() adapterkit.Spec {
 						if directURL == "" {
 							return connect.NewError(connect.CodeInvalidArgument, errors.New("codex DIRECT_ENDPOINT requires a non-empty direct_base_url"))
 						}
-						options := req.GetUserOverride().GetExtraEnv()[bridge.DirectOptionsEnv]
-						native, err := bridge.NativeDirectConfig(directURL, options, strings.TrimSpace(req.GetDirectApiKey()) != "", req.GetDirectHeaders())
+						apiKey := strings.TrimSpace(req.GetDirectApiKey())
+						native, err := bridge.NativeDirectConfig(directURL, options, apiKey != "", req.GetDirectHeaders())
 						if err != nil {
-							return err
+							return connect.NewError(connect.CodeInvalidArgument, err)
 						}
 						if native != nil {
 							if err := configureDirectHome(ephCodexHome, native); err != nil {
@@ -205,7 +208,7 @@ func codexAdapterSpec() adapterkit.Spec {
 							"VTL_CODEX_DIRECT_TRACK=1",
 							"VTL_CODEX_DIRECT_URL="+directURL,
 						)
-						if apiKey := strings.TrimSpace(req.GetDirectApiKey()); apiKey != "" {
+						if apiKey != "" {
 							draft.Env = append(draft.Env, "VTL_CODEX_DIRECT_KEY="+apiKey)
 						}
 						if len(req.GetDirectHeaders()) > 0 {
@@ -311,7 +314,7 @@ func codexAdapterSpec() adapterkit.Spec {
 				codexCfg["features"] = map[string]any{"shell_tool": false}
 			}
 			if isDirect {
-				if req.GetUserOverride().GetExtraEnv()[bridge.DirectOptionsEnv] != "" {
+				if options != "" && options != "{}" {
 					return errors.New("高级直连设置需要原版 codex，请在运行环境选择 codex 可执行文件")
 				}
 				directURL := llmwire.NormalizeCLIBaseURL(req.GetDirectBaseUrl(), llmwire.CLIURLVersioned)
@@ -328,17 +331,11 @@ func codexAdapterSpec() adapterkit.Spec {
 					providerSpec["env_key"] = "OPENAI_API_KEY"
 					draft.Env = append(draft.Env, "OPENAI_API_KEY="+apiKey)
 				}
-				if len(req.GetDirectHeaders()) > 0 {
-					cleanHeaders := make(map[string]string, len(req.GetDirectHeaders()))
-					for k, v := range req.GetDirectHeaders() {
-						if strings.TrimSpace(k) != "" {
-							cleanHeaders[strings.TrimSpace(k)] = v
-						}
-					}
-					if len(cleanHeaders) > 0 {
-						providerSpec["http_headers"] = cleanHeaders
-					}
+				headerEnv, err := bridge.DirectHeaderEnv(providerSpec, req.GetDirectHeaders())
+				if err != nil {
+					return connect.NewError(connect.CodeInvalidArgument, err)
 				}
+				draft.Env = append(draft.Env, headerEnv...)
 				codexCfg["model_provider"] = "vantaloom_direct"
 				codexCfg["model_providers"] = map[string]any{
 					"vantaloom_direct": providerSpec,
@@ -405,7 +402,7 @@ func main() {
 				DirectBaseURL:          os.Getenv("VTL_CODEX_DIRECT_URL"),
 				DirectAPIKey:           os.Getenv("VTL_CODEX_DIRECT_KEY"),
 				DirectHeadersJSON:      os.Getenv("VTL_CODEX_DIRECT_HEADERS"),
-				DirectOptionsJSON:      os.Getenv(bridge.DirectOptionsEnv),
+				DirectOptionsJSON:      cmp.Or(os.Getenv(bridge.FrozenOptionsEnv), os.Getenv(bridge.DirectOptionsEnv)),
 				StripNativeTools:       os.Getenv("VTL_CODEX_STRIP_NATIVE") == "1",
 				OfficialTrack:          os.Getenv("VTL_CODEX_OFFICIAL_TRACK") == "1",
 				MCPURL:                 os.Getenv("VTL_CODEX_MCP_URL"),

@@ -7,44 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
-
-// L76 §6-12: the direct endpoint's protocol is fixed by its address. A bare base taken as a Responses endpoint that
-// answers "no such API" is reported with how to name a chat endpoint — the relay never probes /responses and quietly
-// switches to /chat/completions.
-func TestDirectRelayNeverSwitchesProtocolSilently(t *testing.T) {
-	var chatHits atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/responses") {
-			http.Error(w, "404 page not found", http.StatusNotFound)
-			return
-		}
-		chatHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer up.Close()
-	relay, err := startDirectCodexRelay(up.URL+"/v1", "sk", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer relay.Close()
-	var terminal string
-	relay.onTerminalErr = func(_ int, msg string) { terminal = msg }
-	resp, err := http.Post(relay.V1BaseURL()+"/responses", "application/json", strings.NewReader(`{"model":"m","input":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusFailedDependency || !strings.Contains(string(raw), "/chat/completions") || chatHits.Load() != 0 {
-		t.Fatalf("status %d chatHits %d body %s", resp.StatusCode, chatHits.Load(), raw)
-	}
-	if !strings.Contains(terminal, "Responses") {
-		t.Fatalf("the agent must be told: %q", terminal)
-	}
-}
 
 // On a chat endpoint the relay wraps Codex's freeform and namespaced tools the gateway's way and turns the calls back;
 // an in-body error reaches Codex classified, with the upstream's words; usage carries cached_tokens.

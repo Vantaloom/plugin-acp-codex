@@ -36,7 +36,16 @@ func TestDirectOptions(t *testing.T) {
 	if strings.Contains(string(raw), "private-value") {
 		t.Fatal("header value in config")
 	}
-	for _, bad := range []string{`{"web_search":false}`, `{"model_context_window":1,"model_auto_compact_token_limit":2}`, `{"model_catalog_url":"https://other.example/v1/models"}`, `{"experimental_realtime_ws_base_url":"ws://api.example.org/v1"}`, `{"stream_max_retries":-1}`, `{"env_key":"other"}`} {
+	for _, bad := range []string{
+		`{"web_search":false}`,
+		`{"web_search":"foo"}`,
+		`{"model_reasoning_effort":"invalid"}`,
+		`{"model_context_window":1,"model_auto_compact_token_limit":2}`,
+		`{"model_catalog_url":"https://other.example/v1/models"}`,
+		`{"experimental_realtime_ws_base_url":"ws://api.example.org/v1"}`,
+		`{"stream_max_retries":-1}`,
+		`{"env_key":"other"}`,
+	} {
 		if _, err := NativeDirectConfig("https://api.example.org", bad, true, nil); err == nil {
 			t.Errorf("accepted %s", bad)
 		}

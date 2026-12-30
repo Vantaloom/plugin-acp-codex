@@ -34,8 +34,7 @@ func threadConfigOverrides(o threadConfigOptions) map[string]any {
 		cfg["features"] = map[string]any{"code_mode": map[string]any{"direct_only_tool_namespaces": []string{"mcp__" + mountedServerName}}}
 	}
 	if o.nativeSearchOff {
-		// H11: a direct endpoint that is not OpenAI's API cannot run the hosted web_search; the mount carries the web
-		// search plugin's tool instead.
+		// The mount supplies search for Chat and for profiles with hosted search disabled.
 		cfg["web_search"] = "disabled"
 	}
 	// Official subscription (G6) + H12 per-server native MCP stripping:

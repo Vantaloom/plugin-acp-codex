@@ -62,20 +62,21 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		hasVtlLoopback := strings.TrimSpace(os.Getenv("VTL_SESSION_URL")) != ""
 		if !b.opts.OfficialTrack {
 			// L85 + L99: a resumed gateway / direct thread keeps the unelevated Windows sandbox and `vtl` loopback access.
-			resumeParams["config"] = map[string]any{
+			cfg := map[string]any{
 				codexWindowsSandboxConfigKey:  codexWindowsSandboxUnelevated,
 				codexSandboxWorkspaceWriteKey: map[string]any{"network_access": true},
 			}
+			if b.nativeDirect != nil {
+				b.nativeDirect.Apply(cfg)
+				resumeParams["modelProvider"] = cfg["model_provider"]
+			}
+			resumeParams["config"] = cfg
 		} else if hasVtlLoopback {
 			resumeParams["config"] = map[string]any{
 				codexSandboxWorkspaceWriteKey: map[string]any{"network_access": true},
 			}
 		}
 
-		if b.nativeDirect != nil {
-			b.nativeDirect.Apply(resumeParams["config"].(map[string]any))
-			resumeParams["modelProvider"] = b.nativeDirect.Config["model_provider"]
-		}
 		var resumeRes struct {
 			Thread struct {
 				ID string `json:"id"`
@@ -366,10 +367,8 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 			turnParams["effort"] = effort
 		}
 		if ap, sp := codexTurnApprovalAndSandbox(modeID, b.opts.OfficialTrack); ap != "" {
-			if b.nativeDirect != nil && sp["type"] == "workspaceWrite" {
-				if policy, ok := b.nativeDirect.Config[codexSandboxWorkspaceWriteKey].(map[string]any); ok {
-					sp["networkAccess"] = policy["network_access"]
-				}
+			if direct := b.nativeDirect; direct != nil && direct.NetworkAccess != nil && sp["type"] == "workspaceWrite" {
+				sp["networkAccess"] = *direct.NetworkAccess
 			}
 			turnParams["approvalPolicy"] = ap
 			turnParams["sandboxPolicy"] = sp
