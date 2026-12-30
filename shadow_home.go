@@ -12,6 +12,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"vantaloom.dev/plugins/acp-codex/bridge"
 	"vantaloom.dev/sdk/go/acp/adapterkit"
 	"vantaloom.dev/sdk/go/fsutil"
 )
@@ -130,6 +131,27 @@ func stripCodexTomlMcpServers(doc string) (string, error) {
 		return "", fmt.Errorf("write back the user's config.toml preferences: %w", err)
 	}
 	return string(out), nil
+}
+
+// app-server discovers models before thread/start. Set the same provider in
+// its private home, replacing any stale provider credentials from user config.
+func configureDirectHome(home string, settings *bridge.DirectConfig) error {
+	path := filepath.Join(home, "config.toml")
+	root := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if err := toml.Unmarshal(raw, &root); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	settings.Apply(root)
+	raw, err = toml.Marshal(root)
+	if err != nil {
+		return err
+	}
+	return adapterkit.WritePrivateFile(path, raw)
 }
 
 func collectCodexStripEnv(includeCodexHome bool) []string {

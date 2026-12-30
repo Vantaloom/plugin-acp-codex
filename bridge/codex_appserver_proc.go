@@ -34,6 +34,7 @@ type Options struct {
 	DirectBaseURL       string
 	DirectAPIKey        string
 	DirectHeadersJSON   string
+	DirectOptionsJSON   string
 	StripNativeTools    bool
 	OfficialTrack       bool
 	DirectTrack         bool
@@ -134,6 +135,7 @@ type Bridge struct {
 	directRelayOnce sync.Once
 	directRelay     *directCodexRelay
 	directRelayErr  error
+	nativeDirect    *DirectConfig
 
 	// catalogSlugs: the models Codex knows (model/list before any thread), looked up once (direct_file_tools.go).
 	catalogMu    sync.Mutex
@@ -313,6 +315,17 @@ func (s stderrSink) Write(p []byte) (int, error) { return s.b.writeStderr(p) }
 
 func (b *Bridge) ensureCodexAppServer(parentCtx context.Context) error {
 	b.codexOnce.Do(func() {
+		if b.opts.DirectTrack && !b.opts.OfficialTrack {
+			var headers map[string]string
+			if b.opts.DirectHeadersJSON != "" && json.Unmarshal([]byte(b.opts.DirectHeadersJSON), &headers) != nil {
+				b.codexInitEr = errors.New("invalid Codex direct headers")
+				return
+			}
+			b.nativeDirect, b.codexInitEr = NativeDirectConfig(b.opts.DirectBaseURL, b.opts.DirectOptionsJSON, strings.TrimSpace(b.opts.DirectAPIKey) != "", headers)
+			if b.codexInitEr != nil {
+				return
+			}
+		}
 		inR, inW := io.Pipe()
 		outR, outW := io.Pipe()
 
@@ -330,9 +343,25 @@ func (b *Bridge) ensureCodexAppServer(parentCtx context.Context) error {
 		}
 		args := append(append([]string(nil), prefixArgs...), "app-server", "--stdio")
 
-		env := append(os.Environ(), "VTL_GATEWAY_KEY=vantaloom-local", "VTL_DIRECT_API_KEY=vantaloom-direct-local")
-		if strings.TrimSpace(b.opts.DirectAPIKey) != "" {
-			env = append(env, "VTL_DIRECT_UPSTREAM_KEY="+strings.TrimSpace(b.opts.DirectAPIKey))
+		var env []string
+		for _, kv := range os.Environ() {
+			key, _, _ := strings.Cut(kv, "=")
+			switch strings.ToUpper(key) {
+			case "VTL_CODEX_DIRECT_KEY", "VTL_CODEX_DIRECT_HEADERS", DirectOptionsEnv, directKeyEnv:
+				continue
+			case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+				if b.nativeDirect != nil && os.Getenv("VTL_OUTBOUND_PROXY_URL") == "" {
+					continue
+				}
+			}
+			env = append(env, kv)
+		}
+		env = append(env, "VTL_GATEWAY_KEY=vantaloom-local", "VTL_DIRECT_API_KEY=vantaloom-direct-local")
+		if b.nativeDirect != nil {
+			env = append(env, b.nativeDirect.Env...)
+			if key := strings.TrimSpace(b.opts.DirectAPIKey); key != "" {
+				env = append(env, directKeyEnv+"="+key)
+			}
 		}
 		mp, err := proc.Start(pCtx, proc.Spec{
 			Path:           bin,

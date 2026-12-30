@@ -244,7 +244,7 @@ func (b *Bridge) registerACPHandlers() {
 			if v, ok := p.Meta["directTrack"].(bool); ok {
 				directTrack = v
 			}
-			if v, ok := p.Meta["directBaseUrl"].(string); ok && strings.TrimSpace(v) != "" && !officialTrack {
+			if v, ok := p.Meta["directBaseUrl"].(string); ok && strings.TrimSpace(v) != "" && !officialTrack && directURL == "" {
 				directURL = strings.TrimSpace(v)
 			}
 			if v, ok := p.Meta["stripNativeTools"].(bool); ok && !officialTrack && !directTrack {
@@ -381,11 +381,17 @@ func (b *Bridge) registerACPHandlers() {
 			if idx := strings.Index(modelID, "::"); idx >= 0 && idx+2 < len(modelID) {
 				modelID = modelID[idx+2:]
 			}
+			if b.nativeDirect != nil && (modelID == "" || modelID == "default") {
+				modelID = b.nativeDirect.Model()
+			}
 		}
 		if modelID != "" && modelID != "default" {
 			startParams["model"] = modelID
 		}
-		if directTrack {
+		if directTrack && b.nativeDirect != nil {
+			b.nativeDirect.Apply(cfgOverrides)
+			startParams["modelProvider"] = cfgOverrides["model_provider"]
+		} else if directTrack {
 			relayV1URL, rErr := b.ensureDirectRelay(directURL)
 			if rErr != nil {
 				return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: "start codex direct relay failed: " + rErr.Error()}

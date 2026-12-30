@@ -254,7 +254,7 @@ func (b *Bridge) codexEffort(raw string) string {
 	b.catalogMu.Lock()
 	reported := b.reportedEfforts[v]
 	b.catalogMu.Unlock()
-	if reported {
+	if reported || (v == "max" && b.nativeDirect != nil) {
 		return v
 	}
 	return normalizeCodexEffort(v)

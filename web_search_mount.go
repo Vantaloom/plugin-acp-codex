@@ -12,8 +12,8 @@ import (
 //   - official subscription: its own web_search; the web search plugin's reader is mounted;
 //   - gateway: its own web_search — the gateway fulfils the hosted tool through the web search plugin — so the
 //     plugin's search is left off the mount (one tool per job); its reader is on it;
-//   - direct endpoint: the hosted tool runs only on OpenAI's own API. On any other endpoint web_search is switched off
-//     (thread config web_search = "disabled") and the plugin's search mounted; the reader in every case.
+//   - direct endpoint: use native search on OpenAI and Pirten by default.
+//     An agent's explicit search mode takes precedence. Otherwise mount the plugin's search.
 
 const (
 	pluginWebSearchTool = "vantaloom_web_search"

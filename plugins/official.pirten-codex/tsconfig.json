@@ -1,0 +1,5 @@
+{
+  "extends": "../../../../Vantaloom-ui/sdk/web/tsconfig.json",
+  "include": ["ui", "../../../../Vantaloom-ui/sdk/web/types/ambient.d.ts"],
+  "exclude": ["**/*.test.ts"]
+}

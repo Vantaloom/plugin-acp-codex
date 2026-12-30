@@ -72,6 +72,10 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 			}
 		}
 
+		if b.nativeDirect != nil {
+			b.nativeDirect.Apply(resumeParams["config"].(map[string]any))
+			resumeParams["modelProvider"] = b.nativeDirect.Config["model_provider"]
+		}
 		var resumeRes struct {
 			Thread struct {
 				ID string `json:"id"`
@@ -362,6 +366,11 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 			turnParams["effort"] = effort
 		}
 		if ap, sp := codexTurnApprovalAndSandbox(modeID, b.opts.OfficialTrack); ap != "" {
+			if b.nativeDirect != nil && sp["type"] == "workspaceWrite" {
+				if policy, ok := b.nativeDirect.Config[codexSandboxWorkspaceWriteKey].(map[string]any); ok {
+					sp["networkAccess"] = policy["network_access"]
+				}
+			}
 			turnParams["approvalPolicy"] = ap
 			turnParams["sandboxPolicy"] = sp
 		}
