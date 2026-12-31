@@ -215,6 +215,8 @@ func (b *Bridge) registerACPTurnAndLifecycleHandlers() {
 		if sess == nil {
 			return nil, &acp.RPCError{Code: acp.CodeResourceNotFound, Message: "unknown sessionId: " + sid}
 		}
+		release := sess.queueSteer()
+		defer release()
 		inputs := buildCodexPromptInputs(p.Prompt)
 		if len(inputs) == 0 {
 			return acp.SessionSteerResult{Steered: false}, nil

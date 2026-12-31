@@ -70,12 +70,13 @@ type turnResult struct {
 }
 
 type bridgedSession struct {
-	threadID string
-	cwd      string
-	modelID  string
-	modeID   string
-	effort   string
-	tools    map[string]bridgedMCPTool // codexToolName -> bridgedMCPTool
+	steerTail chan struct{}
+	threadID  string
+	cwd       string
+	modelID   string
+	modeID    string
+	effort    string
+	tools     map[string]bridgedMCPTool // codexToolName -> bridgedMCPTool
 
 	toolsMounted    bool     // Codex reaches the tools through the bridge's MCP server (tool_mount.go), not dynamicTools
 	offeredTools    []string // the Vantaloom tools Codex was given (codex names)

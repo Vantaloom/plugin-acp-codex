@@ -149,3 +149,63 @@ func subagentModelsForBridge(models []*acphostv1.SubagentModelInfo) []bridge.Sub
 	}
 	return out
 }
+
+// Managed Responses delegates child sessions to the host. Keep the selected
+// model's native tool settings if the CLI has cached its catalog.
+func configureManagedResponses(home, model string, direct *bridge.DirectConfig, textOnly bool) error {
+	if model == "" {
+		return errors.New("managed Responses needs a selected model")
+	}
+	catalog := codexSubagentCatalog([]*acphostv1.SubagentModelInfo{{Id: model, Label: model, Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium"}}, "")
+	var cached struct {
+		Models []map[string]any `json:"models"`
+	}
+	if _, userHome, err := resolveUserAndCodexHome(); err == nil && userHome != "" {
+		if data, err := os.ReadFile(filepath.Join(userHome, "models_cache.json")); err == nil && json.Unmarshal(data, &cached) == nil {
+			for _, item := range cached.Models {
+				if item["slug"] == model {
+					catalog["models"] = []map[string]any{item}
+					break
+				}
+			}
+		}
+	}
+	entry := catalog["models"].([]map[string]any)[0]
+	if textOnly {
+		entry["input_modalities"] = []string{"text"}
+		entry["supports_image_detail_original"] = false
+	}
+	entry["use_responses_lite"] = false
+	entry["supports_parallel_tool_calls"] = true
+	entry["context_window"] = 872000
+	entry["max_context_window"] = 872000
+	path := filepath.Join(home, "managed-models.json")
+	data, err := json.Marshal(catalog)
+	if err != nil {
+		return err
+	}
+	if err := adapterkit.WritePrivateFile(path, data); err != nil {
+		return err
+	}
+	direct.Config["model_catalog_json"] = filepath.ToSlash(path)
+	features, _ := direct.Config["features"].(map[string]any)
+	if features == nil {
+		features = map[string]any{}
+	}
+	features["multi_agent"] = false
+	features["multi_agent_v2"] = false
+	direct.Config["features"] = features
+	return nil
+}
+func managedDirectOptions(nativeSearch bool) string {
+	options := map[string]any{
+		"model_context_window": 872000,
+		"supports_websockets":  false, "stream_max_retries": 0, "request_max_retries": 0,
+		"api_key_model_discovery": false, "image_generation": false,
+	}
+	if nativeSearch {
+		options["web_search"] = "live"
+	}
+	raw, _ := json.Marshal(options)
+	return string(raw)
+}
