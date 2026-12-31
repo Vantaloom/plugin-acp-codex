@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -169,6 +170,8 @@ func (b *Bridge) steerInboxAfterItem(threadID string) {
 	if sess == nil {
 		return // sub-agent threads are not the user's conversation
 	}
+	release := sess.queueSteer()
+	defer release()
 	sess.mu.Lock()
 	turnID := ""
 	if sess.activeTurn != nil {
@@ -190,14 +193,17 @@ func (b *Bridge) steerInboxAfterItem(threadID string) {
 		return
 	}
 	if err := b.codexPeer.Call(ctx, "turn/steer", map[string]any{
-		"threadId":       threadID,
-		"expectedTurnId": turnID,
-		"input":          []map[string]any{{"type": "text", "text": text}},
+		"threadId":            threadID,
+		"clientUserMessageId": res.TakeID,
+		"expectedTurnId":      turnID,
+		"input":               []map[string]any{{"type": "text", "text": text}},
 	}, nil); err != nil {
-		// Taken from the inbox but not delivered (the turn has typically just ended): give it back to the host, which
-		// shows it unread again and hands it to the next turn — never read in the UI while Codex never saw it.
-		fmt.Fprintf(os.Stderr, "[codex] turn/steer with the user's interjection failed: %v\n", err)
-		b.returnInboxTake(threadID, res.TakeID, "turn/steer: "+err.Error())
+		var refused *acp.RPCError
+		if errors.As(err, &refused) && (refused.Code == acp.CodeInvalidParams || refused.Code == acp.CodeResourceNotFound) {
+			b.returnInboxTake(threadID, res.TakeID, "turn/steer refused")
+		} else {
+			fmt.Fprintln(os.Stderr, "[codex] steer acknowledgement unknown; retaining original event")
+		}
 	}
 }
 
@@ -212,4 +218,18 @@ func (b *Bridge) returnInboxTake(threadID, takeID, reason string) {
 	if err := b.acpPeer.Call(ctx, acp.MethodVantaloomInboxReturn, acp.InboxReturnParams{SessionID: threadID, TakeID: takeID, Reason: reason}, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "[codex] returning the undelivered interjection failed: %v\n", err)
 	}
+}
+
+// Reserve a position under the session lock, then wait without holding it.
+// Release after acceptance, not after turn completion.
+func (s *bridgedSession) queueSteer() func() {
+	next := make(chan struct{})
+	s.mu.Lock()
+	prev := s.steerTail
+	s.steerTail = next
+	s.mu.Unlock()
+	if prev != nil {
+		<-prev
+	}
+	return func() { close(next) }
 }

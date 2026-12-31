@@ -114,6 +114,11 @@ func codexAdapterSpec() adapterkit.Spec {
 			isDirect := draft.EffectiveTrackMode == acphostv1.AgentTrackMode_AGENT_TRACK_MODE_DIRECT_ENDPOINT
 			env := req.GetUserOverride().GetExtraEnv()
 			options := cmp.Or(env[bridge.FrozenOptionsEnv], env[bridge.DirectOptionsEnv])
+			managed := isDirect && env["VTL_ACP_DIRECT_POLICY"] != ""
+			operations := strings.Split(env["VTL_ACP_DIRECT_OPERATIONS"], ",")
+			if managed {
+				options = managedDirectOptions(slices.Contains(operations, "native-search=true"))
+			}
 			// L75: the CLI's own auto mode guards "auto" on the official subscription (「有的全用他们的」); every other track
 			// uses the host's auto mode (the CLI asks for each command, builtin.auto-approval answers).
 			draft.NativeAutoMode = isOfficial
@@ -200,6 +205,12 @@ func codexAdapterSpec() adapterkit.Spec {
 							return connect.NewError(connect.CodeInvalidArgument, err)
 						}
 						if native != nil {
+							if managed {
+								draft.Env = append(draft.Env, bridge.FrozenOptionsEnv+"="+options)
+								if err := configureManagedResponses(ephCodexHome, req.GetModelId(), native, slices.Contains(operations, "text-only=true")); err != nil {
+									return err
+								}
+							}
 							if err := configureDirectHome(ephCodexHome, native); err != nil {
 								return err
 							}
