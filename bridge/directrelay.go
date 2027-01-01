@@ -3,9 +3,9 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -25,7 +25,11 @@ type directCodexRelay struct {
 }
 
 func isChatCompletionsAddress(rawBaseURL string) bool {
-	low := strings.ToLower(strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(rawBaseURL), "#"), "/"))
+	u, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(rawBaseURL), "#"))
+	if err != nil {
+		return false
+	}
+	low := strings.ToLower(strings.TrimRight(u.Path, "/"))
 	return strings.HasSuffix(low, "/chat/completions") || strings.HasSuffix(low, "/chat/completion")
 }
 
@@ -48,7 +52,7 @@ func startDirectCodexRelay(rawBaseURL, apiKey, headersJSON string) (*directCodex
 		rawBaseURL: trimmed,
 		apiKey:     strings.TrimSpace(apiKey),
 		headers:    hdrs,
-		client:     llmwire.UpstreamHTTPClientForTarget(trimmed, os.Getenv("VTL_OUTBOUND_PROXY_URL")),
+		client:     llmwire.NewRelayClient(trimmed, os.Getenv("VTL_OUTBOUND_PROXY_URL")),
 		ln:         ln,
 	}
 	mux := http.NewServeMux()
@@ -83,7 +87,6 @@ func (r *directCodexRelay) Close() {
 }
 
 func (r *directCodexRelay) applyHeaders(h http.Header) {
-	h.Set("Content-Type", "application/json")
 	if r.apiKey != "" {
 		h.Set("Authorization", "Bearer "+r.apiKey)
 	}
@@ -96,22 +99,19 @@ func (r *directCodexRelay) applyHeaders(h http.Header) {
 
 func (r *directCodexRelay) handleModels(w http.ResponseWriter, req *http.Request) {
 	modelsURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "models")
-	upReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, modelsURL, nil)
+	upReq, err := llmwire.CaptureRelaySource(req).Request(req.Context(), http.MethodGet, modelsURL, nil, false)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	r.applyHeaders(upReq.Header)
-	upReq.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(upReq)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	llmwire.RelayResponse(w, resp, nil)
 }
 
 func (r *directCodexRelay) handleResponses(w http.ResponseWriter, req *http.Request) {
@@ -119,10 +119,10 @@ func (r *directCodexRelay) handleResponses(w http.ResponseWriter, req *http.Requ
 		http.Error(w, "websocket responses upgrade not supported on direct relay; use HTTP POST", http.StatusMethodNotAllowed)
 		return
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(req.Body, 32<<20))
+	_, rawBody, err := llmwire.ReadRelayBody(w, req)
 	if err != nil {
 		writeOpenAIJSONErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	r.translateResponsesViaChatV1(w, req.Context(), rawBody)
+	r.translateResponsesViaChatV1(w, req, rawBody)
 }

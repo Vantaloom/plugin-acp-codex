@@ -11,11 +11,23 @@ import (
 )
 
 type codexResponsesReq struct {
-	Model        string            `json:"model"`
-	Instructions string            `json:"instructions"`
-	Input        json.RawMessage   `json:"input"`
-	Tools        []json.RawMessage `json:"tools"`
-	Reasoning    *struct {
+	PreviousResponseID *string           `json:"previous_response_id"`
+	Conversation       json.RawMessage   `json:"conversation"`
+	Metadata           json.RawMessage   `json:"metadata"`
+	User               string            `json:"user"`
+	SafetyIdentifier   string            `json:"safety_identifier"`
+	PromptCacheKey     string            `json:"prompt_cache_key"`
+	ServiceTier        string            `json:"service_tier"`
+	ParallelToolCalls  *bool             `json:"parallel_tool_calls"`
+	Store              *bool             `json:"store"`
+	MaxOutputTokens    *int              `json:"max_output_tokens"`
+	Temperature        *float64          `json:"temperature"`
+	TopP               *float64          `json:"top_p"`
+	Model              string            `json:"model"`
+	Instructions       string            `json:"instructions"`
+	Input              json.RawMessage   `json:"input"`
+	Tools              []json.RawMessage `json:"tools"`
+	Reasoning          *struct {
 		Effort any `json:"effort"`
 	} `json:"reasoning"`
 }
@@ -316,6 +328,33 @@ func buildChatV1FromCodexResponses(in codexResponsesReq, stripExtras bool) ([]by
 	}
 	if len(tools) > 0 {
 		payload["tools"] = tools
+	}
+	// These request fields have a Chat Completions counterpart.
+	for key, value := range map[string]string{
+		"user": in.User, "safety_identifier": in.SafetyIdentifier,
+		"prompt_cache_key": in.PromptCacheKey, "service_tier": in.ServiceTier,
+	} {
+		if value != "" {
+			payload[key] = value
+		}
+	}
+	if len(in.Metadata) > 0 {
+		payload["metadata"] = in.Metadata
+	}
+	if in.ParallelToolCalls != nil && len(tools) > 0 {
+		payload["parallel_tool_calls"] = *in.ParallelToolCalls
+	}
+	if in.Store != nil {
+		payload["store"] = *in.Store
+	}
+	if in.MaxOutputTokens != nil {
+		payload["max_completion_tokens"] = *in.MaxOutputTokens
+	}
+	if in.Temperature != nil {
+		payload["temperature"] = *in.Temperature
+	}
+	if in.TopP != nil {
+		payload["top_p"] = *in.TopP
 	}
 	raw, err := json.Marshal(payload)
 	return raw, model, defs, err

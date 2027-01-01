@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,9 +59,15 @@ func TestDirectOptions(t *testing.T) {
 // Run the installed Codex against loopback only. Exercise both the upgrade and
 // authenticated response.create frame, not just a config or an HTTP fallback.
 func TestRealCodexNativeWebSocket(t *testing.T) {
-	frames := make(chan string, 8)
+	type inference struct {
+		id, previous, model, input string
+	}
+	frames := make(chan inference, 8)
+	var connections atomic.Int32
 	ws := websocket.Server{Handler: func(conn *websocket.Conn) {
 		defer conn.Close()
+		connection := connections.Add(1)
+		requests := 0
 		conn.SetDeadline(time.Now().Add(15 * time.Second))
 		req := conn.Request()
 		if req.Header.Get("X-Direct-Test") != "present" || req.Header.Get("Authorization") != "Bearer loopback-only" {
@@ -75,18 +82,23 @@ func TestRealCodexNativeWebSocket(t *testing.T) {
 				t.Errorf("unexpected frame: %v", frame["type"])
 				return
 			}
+			id := fmt.Sprintf("response-%d-%d", connection, i)
 			if frame["generate"] != false {
 				reasoning, _ := frame["reasoning"].(map[string]any)
 				if reasoning["effort"] != "max" {
 					t.Errorf("on-wire effort = %v", reasoning["effort"])
 				}
-				frames <- fmt.Sprint(frame["model"])
+				requests++
+				previous, _ := frame["previous_response_id"].(string)
+				frames <- inference{id, previous, fmt.Sprint(frame["model"]), fmt.Sprint(frame["input"])}
 			}
-			id := fmt.Sprintf("response-%d", i)
 			for _, state := range []string{"created", "completed"} {
 				if err := websocket.JSON.Send(conn, map[string]any{"type": "response." + state, "response": map[string]any{"id": id, "status": state, "output": []any{}}}); err != nil {
 					return
 				}
+			}
+			if requests == 2 {
+				return
 			}
 		}
 	}}
@@ -116,12 +128,25 @@ func TestRealCodexNativeWebSocket(t *testing.T) {
 	}
 	h := startRealCodex(t, realOptions{upstream: up, model: "gpt-5.5", bridge: opts, config: string(cfg)})
 	h.mustPrompt("r1", "local transport fixture")
-	select {
-	case got := <-frames:
-		if got != "gpt-5.5" {
-			t.Errorf("model=%s", got)
+	nextFrame := func() inference {
+		t.Helper()
+		select {
+		case frame := <-frames:
+			return frame
+		default:
+			t.Fatal("no WebSocket inference frame")
+			return inference{}
 		}
-	default:
-		t.Fatal("no WebSocket inference frame")
+	}
+	first := nextFrame()
+	h.mustPrompt("r2", "followup fixture")
+	second := nextFrame()
+	if first.model != "gpt-5.5" || second.previous != first.id || strings.Contains(second.input, "local transport fixture") || !strings.Contains(second.input, "followup fixture") {
+		t.Errorf("second request did not use an incremental continuation: model=%s first=%s previous=%s", first.model, first.id, second.previous)
+	}
+	h.mustPrompt("r3", "reconnected fixture")
+	third := nextFrame()
+	if third.previous == second.id || !strings.Contains(third.input, "local transport fixture") || !strings.Contains(third.input, "followup fixture") || !strings.Contains(third.input, "reconnected fixture") {
+		t.Errorf("reconnected request did not replay full history: previous=%s", third.previous)
 	}
 }

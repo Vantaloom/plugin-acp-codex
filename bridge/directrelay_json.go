@@ -1,8 +1,6 @@
 package bridge
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,12 +12,18 @@ import (
 	"vantaloom.dev/sdk/go/llmwire"
 )
 
-func (r *directCodexRelay) translateResponsesViaChatV1(w http.ResponseWriter, ctx context.Context, rawBody []byte) {
+func (r *directCodexRelay) translateResponsesViaChatV1(w http.ResponseWriter, req *http.Request, rawBody []byte) {
 	var in codexResponsesReq
 	if err := json.Unmarshal(rawBody, &in); err != nil {
 		writeOpenAIJSONErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if in.PreviousResponseID != nil || len(in.Conversation) > 0 && string(in.Conversation) != "null" {
+		writeOpenAIJSONErr(w, http.StatusBadRequest, "Chat Completions requires full input history; previous_response_id and conversation are not supported")
+		return
+	}
+	ctx := req.Context()
+	source := llmwire.CaptureRelaySource(req)
 	chatURL, _ := llmwire.NormalizeEndpointURL(r.rawBaseURL, "openai-v1")
 
 	var resp *http.Response
@@ -34,13 +38,14 @@ func (r *directCodexRelay) translateResponsesViaChatV1(w http.ResponseWriter, ct
 			return
 		}
 		model, defs = mName, toolDefs
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(chatBytes))
+		upReq, err := source.Request(ctx, http.MethodPost, chatURL, chatBytes, true)
 		if err != nil {
 			writeOpenAIJSONErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		upReq.Header.Set("Content-Type", "application/json")
+		upReq.Header.Set("Accept", "text/event-stream, application/json")
 		r.applyHeaders(upReq.Header)
-		upReq.Header.Set("Accept", "text/event-stream")
 		res, doErr := r.client.Do(upReq)
 		if doErr != nil {
 			errMsg := "connection_failed: " + doErr.Error()
@@ -50,50 +55,61 @@ func (r *directCodexRelay) translateResponsesViaChatV1(w http.ResponseWriter, ct
 			writeOpenAIJSONErr(w, http.StatusFailedDependency, errMsg)
 			return
 		}
+		if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusResetContent {
+			defer res.Body.Close()
+			llmwire.RelayResponse(w, res, nil)
+			return
+		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			resp = res
 			break
 		}
-		errBody := llmwire.ReadBoundedErrorBody(res.Body)
-		_ = res.Body.Close()
-		if (res.StatusCode == 400 || res.StatusCode == 422) && !stripExtras {
+		errBody := string(llmwire.InspectRelayRejection(res))
+		if (res.StatusCode == 400 || res.StatusCode == 422) && !stripExtras &&
+			llmwire.IsUnsupportedChatOption(errBody) {
+			res.Body.Close()
 			stripExtras = true
 			continue
 		}
 		upErr := llmwire.HTTPErrorUpstreamError(res.StatusCode, errBody, 0)
-		fullMsg := fmt.Sprintf("%s (%s)", upErr.GetMessage(), chatURL)
-		if upErr.GetRetryable() {
-			if transientRetries < 2 {
-				transientRetries++
-				if r.onRetry != nil {
-					r.onRetry(transientRetries, 2, res.StatusCode, fullMsg)
-				}
-				backoff := time.Duration(transientRetries) * 400 * time.Millisecond
-				timer := time.NewTimer(backoff)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-				continue
+		fullMsg := upErr.GetMessage()
+		if upErr.GetRetryable() && transientRetries < 2 {
+			res.Body.Close()
+			transientRetries++
+			if r.onRetry != nil {
+				r.onRetry(transientRetries, 2, res.StatusCode, fullMsg)
 			}
-			if r.onTerminalErr != nil {
-				r.onTerminalErr(res.StatusCode, fullMsg)
+			backoff := time.Duration(transientRetries) * 400 * time.Millisecond
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
-			writeOpenAIJSONErr(w, http.StatusFailedDependency, fullMsg)
-			return
+			continue
 		}
 		if r.onTerminalErr != nil {
 			r.onTerminalErr(res.StatusCode, fullMsg)
 		}
-		writeOpenAIJSONErr(w, res.StatusCode, fullMsg)
+		defer res.Body.Close()
+		llmwire.RelayResponse(w, res, nil)
 		return
 	}
 	defer resp.Body.Close()
+	decoded, err := llmwire.OpenRelayResponseBody(resp)
+	if err != nil {
+		writeOpenAIJSONErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer decoded.Close()
+	w, finish := llmwire.TranslatedResponse(w, resp)
+	defer finish()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	flusher, _ := w.(http.Flusher)
 
 	respID := "resp_direct"
@@ -112,7 +128,7 @@ func (r *directCodexRelay) translateResponsesViaChatV1(w http.ResponseWriter, ct
 	}
 
 	restore := llmwire.ToolRestoreMap(defs)
-	body, format, preview, sniffErr := llmwire.SniffResponseBody(resp)
+	body, format, preview, sniffErr := llmwire.SniffBody(decoded)
 	switch {
 	case sniffErr != nil:
 		writeRespFailed(w, flusher, respID, "server_error", "reading the upstream response failed / 读上游回复失败: "+sniffErr.Error())
