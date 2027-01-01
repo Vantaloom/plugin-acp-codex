@@ -60,7 +60,8 @@ func TestDirectOptions(t *testing.T) {
 // authenticated response.create frame, not just a config or an HTTP fallback.
 func TestRealCodexNativeWebSocket(t *testing.T) {
 	type inference struct {
-		id, previous, model, input string
+		id, previous, warmup, model, input string
+		connection                         int32
 	}
 	frames := make(chan inference, 8)
 	var connections atomic.Int32
@@ -68,6 +69,7 @@ func TestRealCodexNativeWebSocket(t *testing.T) {
 		defer conn.Close()
 		connection := connections.Add(1)
 		requests := 0
+		var warmup string
 		conn.SetDeadline(time.Now().Add(15 * time.Second))
 		req := conn.Request()
 		if req.Header.Get("X-Direct-Test") != "present" || req.Header.Get("Authorization") != "Bearer loopback-only" {
@@ -90,7 +92,12 @@ func TestRealCodexNativeWebSocket(t *testing.T) {
 				}
 				requests++
 				previous, _ := frame["previous_response_id"].(string)
-				frames <- inference{id, previous, fmt.Sprint(frame["model"]), fmt.Sprint(frame["input"])}
+				frames <- inference{
+					id: id, previous: previous, warmup: warmup, connection: connection,
+					model: fmt.Sprint(frame["model"]), input: fmt.Sprint(frame["input"]),
+				}
+			} else {
+				warmup = id
 			}
 			for _, state := range []string{"created", "completed"} {
 				if err := websocket.JSON.Send(conn, map[string]any{"type": "response." + state, "response": map[string]any{"id": id, "status": state, "output": []any{}}}); err != nil {
@@ -139,14 +146,21 @@ func TestRealCodexNativeWebSocket(t *testing.T) {
 		}
 	}
 	first := nextFrame()
+	// A new connection can refer to its own generate:false warm-up.
+	if (first.previous != "" && first.previous != first.warmup) || !strings.Contains(first.input, "local transport fixture") {
+		t.Fatalf("first request did not send full input: previous=%s", first.previous)
+	}
 	h.mustPrompt("r2", "followup fixture")
 	second := nextFrame()
-	if first.model != "gpt-5.5" || second.previous != first.id || strings.Contains(second.input, "local transport fixture") || !strings.Contains(second.input, "followup fixture") {
+	if first.model != "gpt-5.5" || second.connection != first.connection || second.previous != first.id ||
+		strings.Contains(second.input, "local transport fixture") || !strings.Contains(second.input, "followup fixture") {
 		t.Errorf("second request did not use an incremental continuation: model=%s first=%s previous=%s", first.model, first.id, second.previous)
 	}
 	h.mustPrompt("r3", "reconnected fixture")
 	third := nextFrame()
-	if third.previous == second.id || !strings.Contains(third.input, "local transport fixture") || !strings.Contains(third.input, "followup fixture") || !strings.Contains(third.input, "reconnected fixture") {
+	if third.connection == second.connection || (third.previous != "" && third.previous != third.warmup) ||
+		!strings.Contains(third.input, "local transport fixture") ||
+		!strings.Contains(third.input, "followup fixture") || !strings.Contains(third.input, "reconnected fixture") {
 		t.Errorf("reconnected request did not replay full history: previous=%s", third.previous)
 	}
 }
